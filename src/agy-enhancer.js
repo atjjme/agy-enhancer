@@ -1776,16 +1776,86 @@
       };
     }
 
+    let cachedPM = null;
     function getPM() {
-      const header = document.querySelector('[data-testid="section-header"][data-title="Workspaces"], [data-testid="section-header"][data-title="Projects"]');
-      if (!header) return null;
-      const fiberKey = Object.keys(header).find(k => k.startsWith('__reactFiber$'));
-      let fiber = header ? header[fiberKey] : null;
-      while (fiber) {
-        if (fiber.memoizedProps?.value?.projectManagementFeature) {
-          return fiber.memoizedProps.value.projectManagementFeature;
+      if (cachedPM && (cachedPM.projectsStateProvider || cachedPM._projectsStateProvider)) {
+        try {
+          const psp = cachedPM.projectsStateProvider || cachedPM._projectsStateProvider;
+          if (psp && typeof psp.getState === 'function') {
+            return cachedPM;
+          }
+        } catch (_) {
+          cachedPM = null;
         }
-        fiber = fiber.return;
+      }
+
+      const candidates = [
+        document.querySelector('[data-testid="section-header"][data-title="Workspaces"], [data-testid="section-header"][data-title="Projects"]'),
+        document.querySelector('[data-testid="project-header"]'),
+        document.querySelector('button[data-project-card="true"]'),
+        document.querySelector('[data-testid="conversation-list-sidebar"]'),
+        document.querySelector('aside'),
+        document.getElementById('root')
+      ].filter(Boolean);
+
+      for (const el of candidates) {
+        const k = Object.keys(el).find(key => key.startsWith('__reactFiber$') || key.startsWith('__reactContainer$'));
+        let fiber = el ? el[k] : null;
+        let d = 0;
+        while (fiber && d < 120) {
+          // 1. 尝试从 Context Provider (memoizedProps.value) 获取（兼容旧版客户端）
+          if (fiber.memoizedProps) {
+            const v = fiber.memoizedProps.value;
+            if (v && typeof v === 'object') {
+              if (v.projectManagementFeature) {
+                cachedPM = v.projectManagementFeature;
+                return cachedPM;
+              }
+              if (v.updateProject && (v.projectsStateProvider || v._projectsStateProvider)) {
+                cachedPM = v;
+                return cachedPM;
+              }
+            }
+          }
+
+          // 2. 尝试从 Hook 状态/服务容器 (memoizedState) 获取（兼容新版客户端）
+          let ms = fiber.memoizedState;
+          let hIdx = 0;
+          while (ms && hIdx < 50) {
+            const s = ms.memoizedState;
+            if (s && typeof s === 'object') {
+              if (s.updateProject && (s.projectsStateProvider || s._projectsStateProvider)) {
+                cachedPM = s;
+                return cachedPM;
+              }
+              if (Array.isArray(s)) {
+                for (const item of s) {
+                  if (item && typeof item === 'object') {
+                    if (item.updateProject && (item.projectsStateProvider || item._projectsStateProvider)) {
+                      cachedPM = item;
+                      return cachedPM;
+                    }
+                    if (Array.isArray(item)) {
+                      for (const sub of item) {
+                        if (sub && typeof sub === 'object') {
+                          if (sub.updateProject && (sub.projectsStateProvider || sub._projectsStateProvider)) {
+                            cachedPM = sub;
+                            return cachedPM;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ms = ms.next;
+            hIdx++;
+          }
+
+          fiber = fiber.return;
+          d++;
+        }
       }
       return null;
     }
@@ -2456,7 +2526,8 @@
           document.body.appendChild(panel);
         }
 
-        const projects = pm?.projectsStateProvider?.getState() || [];
+        const psp = pm?.projectsStateProvider || pm?._projectsStateProvider;
+        const projects = psp?.getState?.() || [];
         const archived = projects.filter(p => p.project?.archived && p.project?.id !== 'outside-of-project');
 
         // 智能定位：贴合 Workspaces / Projects 侧边栏宽度，严禁向右超出侧边栏边界
@@ -3130,7 +3201,8 @@
         const currentProjectId = getCurrentProjectId();
         if (!currentProjectId || currentProjectId === 'outside-of-project') return;
 
-        const projects = pm.projectsStateProvider?.getState() || [];
+        const psp = pm.projectsStateProvider || pm._projectsStateProvider;
+        const projects = psp?.getState?.() || [];
         const target = projects.find(p => p.project?.id === currentProjectId && p.project?.archived);
         if (target) {
           console.log(`[agy-enhancer] New activity detected, restoring project: ${target.project.name}`);
@@ -3197,8 +3269,9 @@
         const pm = getPM();
         if (!pm) return;
 
-        const psp = pm.projectsStateProvider;
-        const projects = psp?.getState() || [];
+        ensurePspSubscription(pm);
+        const psp = pm.projectsStateProvider || pm._projectsStateProvider;
+        const projects = psp?.getState?.() || [];
         const archived = projects.filter(p => p.project?.archived && p.project?.id !== 'outside-of-project');
         const archivedCount = archived.length;
 
@@ -3275,13 +3348,23 @@
       window.addEventListener('popstate', windowPopstateHandler);
       addTimeout(updateArchiveUI, 200);
 
-      const pm = getPM();
-      if (pm?.projectsStateProvider?.onDidChange) {
-        pm.projectsStateProvider.onDidChange(() => {
-          updateArchiveUI();
-          if (isPanelOpen) renderArchivePanel(pm);
-        });
+      let isPspSubscribed = false;
+      function ensurePspSubscription(pmInstance) {
+        if (isPspSubscribed || !pmInstance) return;
+        const psp = pmInstance.projectsStateProvider || pmInstance._projectsStateProvider;
+        if (psp && typeof psp.onDidChange === 'function') {
+          isPspSubscribed = true;
+          try {
+            psp.onDidChange(() => {
+              updateArchiveUI();
+              if (isPanelOpen) renderArchivePanel(pmInstance);
+            });
+          } catch (_) {}
+        }
       }
+
+      const pm = getPM();
+      ensurePspSubscription(pm);
 
       onHeartbeatProjectArchiver = updateArchiveUI;
 
