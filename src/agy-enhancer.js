@@ -380,6 +380,7 @@
     document.querySelectorAll('.agy-pin-btn').forEach(el => el.remove());
     document.querySelectorAll('.agy-user-pin-btn').forEach(el => el.remove());
     document.querySelectorAll('.agy-ai-pin-btn').forEach(el => el.remove());
+    document.querySelectorAll('.agy-pin-keep-visible').forEach(el => el.classList.remove('agy-pin-keep-visible'));
     document.querySelectorAll('.agy-pulse-highlight, .agy-pulse-highlight-red').forEach(el => el.classList.remove('agy-pulse-highlight', 'agy-pulse-highlight-red'));
     document.querySelectorAll('.agy-native-enhanced').forEach(el => el.remove());
     window.__AGY_ENHANCER_LOADED__ = false;
@@ -8382,7 +8383,7 @@
             color: #fca5a5;
           }
 
-          /* 用户提问 Prompt 气泡右下角图钉按钮 (红色高亮) */
+          /* 用户提问 Prompt 与 AI 回复气泡右下角图钉按钮 (已钉选统一绿色高亮并常驻显示) */
           .agy-user-pin-btn,
           .agy-ai-pin-btn {
             display: inline-flex;
@@ -8403,19 +8404,27 @@
             background: var(--secondary, rgba(255, 255, 255, 0.1));
             color: var(--foreground, #fff);
           }
-          .agy-user-pin-btn.active {
-            color: #ef4444 !important;
-          }
-          .agy-user-pin-btn.active:hover {
-            background: rgba(239, 68, 68, 0.16) !important;
-            color: #f87171 !important;
-          }
+          .agy-user-pin-btn.active,
           .agy-ai-pin-btn.active {
             color: #10b981 !important;
+            opacity: 1 !important;
+            visibility: visible !important;
           }
+          .agy-user-pin-btn.active svg path,
+          .agy-ai-pin-btn.active svg path {
+            fill: rgba(16, 185, 129, 0.22);
+          }
+          .agy-user-pin-btn.active:hover,
           .agy-ai-pin-btn.active:hover {
             background: rgba(16, 185, 129, 0.16) !important;
             color: #34d399 !important;
+          }
+          .agy-pin-keep-visible,
+          [data-testid="cascade-system-message-toolbar"]:has(.agy-ai-pin-btn.active),
+          .group\/user-input-step *:has(.agy-user-pin-btn.active),
+          [class*="user-input-step"] *:has(.agy-user-pin-btn.active) {
+            opacity: 1 !important;
+            visibility: visible !important;
           }
 
           /* 原消息/段落高亮呼吸动效 (绿色用于 AI 回复，红色用于提示词) */
@@ -8717,6 +8726,21 @@
         } catch (e) {}
       }
 
+      const TIMESTAMP_TOKEN_RE = /^(?:just\s*now|now|a\s+moment\s+ago|(?:a|an|\d+)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago|\d+\s*(?:s|sec|m|min|h|hr|d|w|mo|y)\s*ago|yesterday|today|\d{1,2}:\d{2}(?:\s*(?:AM|PM))?|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|今天)$/i;
+
+      function isTimestampToken(str) {
+        if (!str) return false;
+        return TIMESTAMP_TOKEN_RE.test(String(str).trim());
+      }
+
+      function stripTimestampNoise(text) {
+        if (!text) return '';
+        return String(text)
+          // 移除末尾独立成行或直接粘连在末尾的相对时间戳 (如 "just now", "42m ago", "2 hours ago", "刚刚" 等)
+          .replace(/(?:\r?\n|\s)*(?:just\s*now|a\s+moment\s+ago|(?:a|an|\d+)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago|\d+\s*(?:s|sec|m|min|h|hr|d|w|mo|y)\s*ago|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前)\s*$/i, '')
+          .trim();
+      }
+
       function getPinnedList(convoId = null) {
         migrateLegacyStorageIfPresent();
         // 彻底清除历史误存的 c_global 脏数据，绝不影响新建会话或跨会话污染
@@ -8732,7 +8756,34 @@
           const raw = localStorage.getItem(key);
           if (!raw) return [];
           const list = JSON.parse(raw);
-          return Array.isArray(list) ? list : [];
+          if (!Array.isArray(list)) return [];
+
+          // 自动净化历史已存条目中可能残留的末尾时间戳 (如 "just now", "42m ago")
+          let sanitized = false;
+          for (const item of list) {
+            if (!item) continue;
+            if (item.text) {
+              const cleanedText = stripTimestampNoise(item.text);
+              if (cleanedText && cleanedText !== item.text) {
+                item.text = cleanedText;
+                if (item.type === 'prompt') {
+                  item.hash = computeHash('prompt:' + cleanedText);
+                }
+                sanitized = true;
+              }
+            }
+            if (item.title) {
+              const cleanedTitle = stripTimestampNoise(item.title);
+              if (cleanedTitle && cleanedTitle !== item.title) {
+                item.title = cleanedTitle;
+                sanitized = true;
+              }
+            }
+          }
+          if (sanitized) {
+            try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) {}
+          }
+          return list;
         } catch (e) {
           return [];
         }
@@ -8787,6 +8838,7 @@
         if (!line) return true;
         const clean = line.trim();
         if (!clean) return true;
+        if (isTimestampToken(clean)) return true;
         if (/^(worked|thought)\s+for/i.test(clean)) return true;
         if (/^thinking(\.\.\.)?/i.test(clean)) return true;
         if (/\d+\s*files?\s*changed/i.test(clean)) return true;
@@ -8798,7 +8850,7 @@
 
       function cleanSystemAndReviewNoise(text) {
         if (!text) return '';
-        return text
+        const cleaned = text
           // 移除耗时与思考过程标记
           .replace(/^(worked|thought)\s+for\s+[\d\w\s\.\>\-]+\n*/gim, '')
           // 移除如 "1 file changed+85-13Review6:39 PM" 或带空格形式的代码审查状态栏
@@ -8807,6 +8859,16 @@
           .replace(/(?:^|\n)\s*Review\s+\d+:\d+\s*(?:AM|PM)?[^\n]*/gi, '')
           .replace(/(?:^|\n)\s*\d+\s*files?\s*changed[^\n]*/gi, '')
           .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        return stripTimestampNoise(cleaned);
+      }
+
+      function normalizeForPinMatch(str) {
+        if (!str) return '';
+        return stripTimestampNoise(cleanSystemAndReviewNoise(String(str)))
+          .replace(/```[\s\S]*?```/g, ' ')
+          .replace(/[`*#_~>\[\]\(\)|]/g, '')
+          .replace(/\s+/g, ' ')
           .trim();
       }
 
@@ -9628,11 +9690,29 @@
 
       function removePinItem(idOrHash) {
         let list = getPinnedList();
+        const removedHashes = new Set();
+        for (const p of list) {
+          if (p.id === idOrHash || p.hash === idOrHash) {
+            if (p.hash) removedHashes.add(p.hash);
+            if (p.id) removedHashes.add(p.id);
+          }
+        }
+        removedHashes.add(idOrHash);
+
         list = list.filter(p => p.id !== idOrHash && p.hash !== idOrHash);
         list.forEach((item, idx) => {
           item.orderIndex = idx;
         });
         savePinnedList(list);
+
+        // 清除被移除项对应的 DOM hash 标记
+        document.querySelectorAll('[data-agy-summary-hash]').forEach(el => {
+          const h = el.getAttribute('data-agy-summary-hash');
+          if (h && removedHashes.has(h)) {
+            el.removeAttribute('data-agy-summary-hash');
+          }
+        });
+
         if (currentActiveIndex >= list.length) currentActiveIndex = Math.max(0, list.length - 1);
         showNotification?.('Unpinned');
         lastRenderedPinSignature = '';
@@ -9683,8 +9763,32 @@
 
         if (!markdownText && uTurn) {
           const clone = uTurn.cloneNode(true);
-          clone.querySelectorAll('button, svg, [role="toolbar"], .agy-user-pin-btn, [class*="user-input-step-buttons"]').forEach(el => el.remove());
-          markdownText = clone.innerText?.trim() || '';
+          // 1. 优先将包含复制/图钉按钮的整个底部操作栏（含 just now / 42m ago 时间戳）整体移除
+          const cloneCopyBtn = clone.querySelector('button[data-tooltip-id*="copy-user-message"], button[aria-label*="Copy prompt" i], button[aria-label*="Copy" i], .agy-user-pin-btn');
+          if (cloneCopyBtn) {
+            let actionBar = cloneCopyBtn.parentElement;
+            while (actionBar && actionBar !== clone && actionBar.parentElement && actionBar.parentElement !== clone) {
+              const parentLen = (actionBar.parentElement.textContent || '').trim().length;
+              const selfLen = (actionBar.textContent || '').trim().length;
+              if (parentLen - selfLen <= 25) {
+                actionBar = actionBar.parentElement;
+              } else {
+                break;
+              }
+            }
+            if (actionBar && actionBar !== clone) {
+              actionBar.remove();
+            }
+          }
+          // 2. 移除所有按钮、图标、工具栏及时间节点
+          clone.querySelectorAll('button, svg, time, [datetime], [role="toolbar"], .agy-user-pin-btn, [class*="user-input-step-buttons"]').forEach(el => el.remove());
+          // 3. 移除任何仅包含时间戳文本 (如 "just now", "42m ago", "Yesterday" 等) 的叶子节点
+          clone.querySelectorAll('span, div, p, small').forEach(el => {
+            if (el.children.length === 0 && isTimestampToken(el.textContent)) {
+              el.remove();
+            }
+          });
+          markdownText = (clone.innerText || clone.textContent || '').trim();
         }
 
         markdownText = cleanSystemAndReviewNoise(markdownText);
@@ -9743,12 +9847,14 @@
           const clone = turnEl.cloneNode(true);
           clone.querySelectorAll('[data-testid="cascade-system-message-toolbar"]')?.forEach(el => el.remove());
           clone.querySelectorAll('[data-testid*="review"], [data-testid*="diff"]')?.forEach(el => el.remove());
-          // 移除耗时、思考过程折叠头 (如 Worked for 34s, Thought for 10s) 与代码审查栏
-          clone.querySelectorAll('button, div, span, [data-testid*="thought"], [class*="thought"]').forEach(el => {
-            const t = el.innerText?.trim() || '';
+          // 移除耗时、思考过程折叠头 (如 Worked for 34s, Thought for 10s)、时间戳与代码审查栏
+          clone.querySelectorAll('button, div, span, time, [datetime], [data-testid*="thought"], [class*="thought"]').forEach(el => {
+            const t = el.innerText?.trim() || el.textContent?.trim() || '';
             if (/^(worked|thought)\s+for\s+\d+/i.test(t) && t.length < 60) {
               el.remove();
             } else if (/\d+\s*files?\s*changed/i.test(t) && /review/i.test(t)) {
+              el.remove();
+            } else if (el.children.length === 0 && isTimestampToken(t)) {
               el.remove();
             }
           });
@@ -9764,13 +9870,73 @@
         return { markdownText, hash, title, stepIndex, messageTimestamp, turnIndex };
       }
 
+      function setPinButtonActiveState(btn, rootEl, isActive, activeTitle, inactiveTitle) {
+        if (!btn) return;
+        if (isActive) {
+          btn.classList.add('active');
+          btn.title = activeTitle;
+          let curr = btn.parentElement;
+          while (curr && curr !== rootEl && curr !== document.body) {
+            curr.classList.add('agy-pin-keep-visible');
+            curr = curr.parentElement;
+          }
+        } else {
+          btn.classList.remove('active');
+          btn.title = inactiveTitle;
+          let curr = btn.parentElement;
+          while (curr && curr !== rootEl && curr !== document.body) {
+            if (!curr.querySelector('.agy-user-pin-btn.active, .agy-ai-pin-btn.active')) {
+              curr.classList.remove('agy-pin-keep-visible');
+            }
+            curr = curr.parentElement;
+          }
+        }
+      }
+
+      function findPinnedItemForUserTurn(uTurn, list = null) {
+        if (!uTurn) return null;
+        const currentList = list || getPinnedList();
+        if (!currentList || currentList.length === 0) return null;
+        const promptItems = currentList.filter(p => p.type === 'prompt');
+        if (promptItems.length === 0) return null;
+
+        // 1. 已记录的 DOM 属性精确比对
+        const storedHash = uTurn.getAttribute('data-agy-summary-hash');
+        if (storedHash) {
+          const item = promptItems.find(p => p.hash === storedHash || p.id === storedHash);
+          if (item) return item;
+        }
+
+        // 2. 提取纯净提示词数据比对 hash 与 stepIndex
+        const { markdownText, hash, stepIndex } = extractUserPromptData(uTurn);
+        if (hash) {
+          const item = promptItems.find(p => p.hash === hash || p.id === hash);
+          if (item) return item;
+        }
+        if (typeof stepIndex === 'number') {
+          const item = promptItems.find(p => typeof p.stepIndex === 'number' && p.stepIndex === stepIndex);
+          if (item) return item;
+        }
+
+        // 3. 归一化去时间戳纯文本匹配
+        const normCurrent = normalizeForPinMatch(markdownText);
+        if (normCurrent) {
+          for (const item of promptItems) {
+            const normItem = normalizeForPinMatch(item.text || '');
+            if (normItem && (normItem === normCurrent || normCurrent.includes(normItem.slice(0, 30)) || normItem.includes(normCurrent.slice(0, 30)))) {
+              return item;
+            }
+          }
+        }
+        return null;
+      }
+
       // 8. 巡检并同步钉选按钮 (用户提问右下角 + AI 回复右下角复制前)
       function syncAllPinButtons() {
         // 清理任何历史可能遗留的旧式图钉
         document.querySelectorAll('.agy-pin-btn').forEach(el => el.remove());
 
         const list = getPinnedList();
-        const pinnedHashes = new Set(list.map(p => p.hash));
 
         // A. 用户发出后的提示词右下角：放置在复制和 Undo 前面，提取【提示词】
         const userTurns = document.querySelectorAll('.group\\/user-input-step, [class*="user-input-step"]');
@@ -9790,13 +9956,15 @@
             uPinBtn.addEventListener('click', (e) => {
               e.preventDefault();
               e.stopPropagation();
-              const { markdownText, hash, title, stepIndex, messageTimestamp, turnIndex } = extractUserPromptData(uTurn);
-              if (!markdownText) return;
-              uTurn.setAttribute('data-agy-summary-hash', hash);
-              const isPinned = list.some(p => p.hash === hash);
-              if (isPinned) {
-                removePinItem(hash);
+              const curList = getPinnedList();
+              const existingItem = findPinnedItemForUserTurn(uTurn, curList);
+              if (existingItem) {
+                uTurn.removeAttribute('data-agy-summary-hash');
+                removePinItem(existingItem.id || existingItem.hash);
               } else {
+                const { markdownText, hash, title, stepIndex, messageTimestamp, turnIndex } = extractUserPromptData(uTurn);
+                if (!markdownText) return;
+                uTurn.setAttribute('data-agy-summary-hash', hash);
                 addPinItem({
                   id: 'pin_' + Date.now(),
                   hash,
@@ -9814,29 +9982,13 @@
             btnRow.insertBefore(uPinBtn, copyBtn);
           }
 
-          // 同步用户提示词图钉的激活态 (红色)
-          const promptHash = uTurn.getAttribute('data-agy-summary-hash') || computeHash('prompt:' + (uTurn.innerText || '').trim());
-          if (promptHash && pinnedHashes.has(promptHash)) {
-            uPinBtn.classList.add('active');
-            uPinBtn.title = 'Prompt pinned (Click to unpin)';
+          // 同步用户提示词图钉的激活态 (统一绿色常驻显示，直到 unpin)
+          const matchedPrompt = findPinnedItemForUserTurn(uTurn, list);
+          if (matchedPrompt) {
+            if (matchedPrompt.hash) uTurn.setAttribute('data-agy-summary-hash', matchedPrompt.hash);
+            setPinButtonActiveState(uPinBtn, uTurn, true, 'Prompt pinned (Click to unpin)', 'Pin prompt');
           } else {
-            let matched = false;
-            for (const item of list) {
-              if (item.type === 'prompt' && item.hash && pinnedHashes.has(item.hash)) {
-                const snippet = (item.text || '').slice(0, 30).trim();
-                if (snippet && (uTurn.innerText || '').includes(snippet)) {
-                  uTurn.setAttribute('data-agy-summary-hash', item.hash);
-                  uPinBtn.classList.add('active');
-                  uPinBtn.title = 'Prompt pinned (Click to unpin)';
-                  matched = true;
-                  break;
-                }
-              }
-            }
-            if (!matched) {
-              uPinBtn.classList.remove('active');
-              uPinBtn.title = 'Pin prompt';
-            }
+            setPinButtonActiveState(uPinBtn, uTurn, false, 'Prompt pinned (Click to unpin)', 'Pin prompt');
           }
         }
 
@@ -9865,29 +10017,16 @@
             copyBtn.parentElement.insertBefore(aiPinBtn, copyBtn);
           }
 
-          // 同步 AI 回复图钉的激活态 (绿色)
-          const aiHash = turnEl.getAttribute('data-agy-summary-hash') || computeHash(turnEl.innerText || '');
-          if (aiHash && pinnedHashes.has(aiHash)) {
-            aiPinBtn.classList.add('active');
-            aiPinBtn.title = 'AI response pinned (Click to unpin)';
+          // 同步 AI 回复图钉的激活态 (统一绿色常驻显示，直到 unpin)
+          const matchedAi = findPinnedItemForAiTurn({ turnEl, toolbar }, list);
+          if (matchedAi) {
+            if (matchedAi.hash) {
+              turnEl.setAttribute('data-agy-summary-hash', matchedAi.hash);
+              toolbar.setAttribute('data-agy-summary-hash', matchedAi.hash);
+            }
+            setPinButtonActiveState(aiPinBtn, turnEl, true, 'AI response pinned (Click to unpin)', 'Pin AI response');
           } else {
-            let matched = false;
-            for (const item of list) {
-              if (item.type !== 'prompt' && item.hash && pinnedHashes.has(item.hash)) {
-                const snippet = (item.text || '').slice(0, 30).trim();
-                if (snippet && (turnEl.innerText || '').includes(snippet)) {
-                  turnEl.setAttribute('data-agy-summary-hash', item.hash);
-                  aiPinBtn.classList.add('active');
-                  aiPinBtn.title = 'AI response pinned (Click to unpin)';
-                  matched = true;
-                  break;
-                }
-              }
-            }
-            if (!matched) {
-              aiPinBtn.classList.remove('active');
-              aiPinBtn.title = 'Pin AI response';
-            }
+            setPinButtonActiveState(aiPinBtn, turnEl, false, 'AI response pinned (Click to unpin)', 'Pin AI response');
           }
         }
       }
@@ -9897,21 +10036,30 @@
         if (!aiTurn) return null;
         const currentList = list || getPinnedList();
         if (!currentList || currentList.length === 0) return null;
+        const aiItems = currentList.filter(p => p.type !== 'prompt');
+        if (aiItems.length === 0) return null;
 
         const turnEl = aiTurn.turnEl || (aiTurn instanceof HTMLElement ? aiTurn : null);
         const toolbar = aiTurn.toolbar || turnEl?.querySelector?.('[data-testid="cascade-system-message-toolbar"]');
 
-        // 1. 已记录的 DOM 属性精确比对
-        const storedHash = turnEl?.getAttribute('data-agy-summary-hash');
+        // 1. 已记录的 DOM 属性精确比对 (同时检查 toolbar、turnEl 及上下游容器，消除右键与工具栏容器层级差异)
+        const storedHash = toolbar?.getAttribute('data-agy-summary-hash') ||
+                           turnEl?.getAttribute('data-agy-summary-hash') ||
+                           turnEl?.closest?.('[data-agy-summary-hash]')?.getAttribute('data-agy-summary-hash') ||
+                           turnEl?.querySelector?.('[data-agy-summary-hash]')?.getAttribute('data-agy-summary-hash');
         if (storedHash) {
-          const item = currentList.find(p => p.hash === storedHash || p.id === storedHash);
+          const item = aiItems.find(p => p.hash === storedHash || p.id === storedHash);
           if (item) return item;
         }
 
-        // 2. 提取数据比对完整 hash
-        const { hash } = extractAiTurnData(turnEl, toolbar, aiTurn.markdownText);
+        // 2. 提取数据比对完整 hash 与 stepIndex
+        const { markdownText, hash, stepIndex } = extractAiTurnData(turnEl, toolbar, aiTurn.markdownText);
         if (hash) {
-          const item = currentList.find(p => p.hash === hash || p.id === hash);
+          const item = aiItems.find(p => p.hash === hash || p.id === hash);
+          if (item) return item;
+        }
+        if (typeof stepIndex === 'number') {
+          const item = aiItems.find(p => typeof p.stepIndex === 'number' && p.stepIndex === stepIndex);
           if (item) return item;
         }
 
@@ -9919,19 +10067,21 @@
         const rawText = cleanSystemAndReviewNoise(aiTurn.markdownText || turnEl?.innerText || '');
         const rawHash = computeHash(rawText);
         if (rawHash) {
-          const item = currentList.find(p => p.hash === rawHash || p.id === rawHash);
+          const item = aiItems.find(p => p.hash === rawHash || p.id === rawHash);
           if (item) return item;
         }
 
-        // 4. 内容片段包含比对 (兼容选区钉选或微小差异)
-        const turnText = turnEl?.innerText || '';
-        if (turnText) {
-          for (const item of currentList) {
-            if (item.type !== 'prompt' && item.hash) {
-              const snippet = (item.text || '').slice(0, 30).trim();
-              if (snippet && turnText.includes(snippet)) {
-                return item;
-              }
+        // 4. 剥离 Markdown 符号与时间戳后的归一化片段包含比对 (兼容选区钉选与虚拟列表重挂载)
+        const normTurn = normalizeForPinMatch(markdownText || rawText);
+        if (normTurn) {
+          for (const item of aiItems) {
+            const normAnchor = normalizeForPinMatch(item.anchorSnippet || '');
+            if (normAnchor && normAnchor.length >= 4 && normTurn.includes(normAnchor.slice(0, 30))) {
+              return item;
+            }
+            const normItem = normalizeForPinMatch(item.text || '');
+            if (normItem && normItem.length >= 4 && (normTurn.includes(normItem.slice(0, 35)) || normItem.includes(normTurn.slice(0, 35)))) {
+              return item;
             }
           }
         }
@@ -9955,6 +10105,7 @@
         if (existingItem) {
           // 已处于钉选状态 -> 执行取消钉选
           if (turnEl) turnEl.removeAttribute('data-agy-summary-hash');
+          if (toolbar) toolbar.removeAttribute('data-agy-summary-hash');
           removePinItem(existingItem.id || existingItem.hash);
         } else {
           // 未钉选 -> 执行钉选并同步
@@ -9966,6 +10117,7 @@
           const finalTitle = title || extractSummaryTitle(textToPin, 'AI Summary');
 
           if (turnEl) turnEl.setAttribute('data-agy-summary-hash', finalHash);
+          if (toolbar) toolbar.setAttribute('data-agy-summary-hash', finalHash);
 
           addPinItem({
             id: 'pin_' + Date.now(),
@@ -10069,7 +10221,9 @@
         const { stepIndex, messageTimestamp } = extractStepMeta(aiTurn.turnEl || aiTurn.toolbar);
         const turnIndex = getElementTurnIndex(aiTurn.turnEl || aiTurn.toolbar);
 
+        const toolbar = aiTurn.toolbar || aiTurn.turnEl?.querySelector?.('[data-testid="cascade-system-message-toolbar"]');
         if (aiTurn.turnEl) aiTurn.turnEl.setAttribute('data-agy-summary-hash', hash);
+        if (toolbar) toolbar.setAttribute('data-agy-summary-hash', hash);
 
         addPinItem({
           id: 'pin_' + Date.now(),
