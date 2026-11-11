@@ -171,6 +171,7 @@ const enhancerFile = path.resolve(__dirname, '../src/agy-enhancer.js');
 let currentWs = null;
 let lastPort = null;
 let currentPageId = null;
+let currentIsMainChat = false;
 let isConnecting = false;
 let lastHeartbeatInjectTime = 0;
 
@@ -458,9 +459,9 @@ function getActivePortInfo() {
 
 async function connectAndAttach() {
   if (isShuttingDown || isConnecting) return;
-  // 若现有 WebSocket 连接保持畅通，直接复用，完全免去读取磁盘文件和 HTTP 请求
+  // 若现有 WebSocket 已连接至主聊天窗口且保持畅通，直接复用，完全免去读取磁盘文件和 HTTP 请求
   const wsOpenState = (typeof WebSocket !== 'undefined' && WebSocket.OPEN) ? WebSocket.OPEN : 1;
-  if (currentWs && currentWs.readyState === wsOpenState) {
+  if (currentWs && currentWs.readyState === wsOpenState && currentIsMainChat) {
     return;
   }
 
@@ -481,16 +482,29 @@ async function connectAndAttach() {
       req.setTimeout(600, () => { req.destroy(); reject(new Error('timeout')); });
     });
 
-    // 优先选择主聊天页（包含 /c/ 或 section=），跳过临时验证或登录窗口
-    const chatPage = pages.find(p => p.type === 'page' && p.webSocketDebuggerUrl && (p.url.includes('/c/') || p.url.includes('section=')));
-    const page = chatPage || pages.find(p => p.type === 'page' && p.webSocketDebuggerUrl);
+    // 过滤掉启动屏 (data:)、空白页 (about:)、调试器 (devtools:)、插件 iframe (plugin:) 及本地设置页 (:37210)
+    const validPages = pages.filter(p => {
+      if (p.type !== 'page' || !p.webSocketDebuggerUrl) return false;
+      const u = String(p.url || '').trim().toLowerCase();
+      if (!u || u.startsWith('data:') || u.startsWith('about:') || u.startsWith('devtools:') || u.startsWith('chrome-extension:') || u.startsWith('plugin:') || u.startsWith('blob:')) {
+        return false;
+      }
+      if (u.includes(`:${SETTINGS_PORT}`)) return false;
+      return true;
+    });
+
+    // 优先选择主窗口页面（包含 /c/、section=、project= 或标题含 Antigravity），其次选择本地客户端服务页
+    const chatPage = validPages.find(p => p.url.includes('/c/') || p.url.includes('section=') || p.url.includes('project=') || (p.title && p.title.includes('Antigravity')));
+    const localAppPage = validPages.find(p => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(p.url));
+    const page = chatPage || localAppPage || validPages[0];
     if (!page) {
       isConnecting = false;
       return;
     }
 
-    // 若端口和当前页面目标均未变化且连接正常，则保持现有连接
-    if (port === lastPort && page.id === currentPageId && currentWs && currentWs.readyState === WebSocket.OPEN) {
+    // 若端口和当前页面目标均未变化且连接正常，则更新主窗口标记并保持现有连接
+    if (port === lastPort && page.id === currentPageId && currentWs && currentWs.readyState === wsOpenState) {
+      currentIsMainChat = Boolean(chatPage && page.id === chatPage.id);
       isConnecting = false;
       return;
     }
@@ -502,6 +516,7 @@ async function connectAndAttach() {
 
     lastPort = port;
     currentPageId = page.id;
+    currentIsMainChat = Boolean(chatPage && page.id === chatPage.id);
     if (currentWs) {
       try { currentWs.close(); } catch (e) {}
     }
@@ -719,6 +734,7 @@ async function connectAndAttach() {
     ws.onclose = () => {
       currentWs = null;
       currentPageId = null;
+      currentIsMainChat = false;
       isConnecting = false;
       if (isShuttingDown) return;
       log(`CDP disconnected, reconnecting...`);
