@@ -8417,17 +8417,26 @@
             background: var(--secondary, rgba(255, 255, 255, 0.1));
             color: var(--foreground, #fff);
           }
-          .agy-user-pin-btn.active,
+          .agy-user-pin-btn.active {
+            color: #ef4444 !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+          }
+          .agy-user-pin-btn.active svg path {
+            fill: rgba(239, 68, 68, 0.24);
+          }
+          .agy-user-pin-btn.active:hover {
+            background: rgba(239, 68, 68, 0.16) !important;
+            color: #f87171 !important;
+          }
           .agy-ai-pin-btn.active {
             color: #10b981 !important;
             opacity: 1 !important;
             visibility: visible !important;
           }
-          .agy-user-pin-btn.active svg path,
           .agy-ai-pin-btn.active svg path {
-            fill: rgba(16, 185, 129, 0.22);
+            fill: rgba(16, 185, 129, 0.24);
           }
-          .agy-user-pin-btn.active:hover,
           .agy-ai-pin-btn.active:hover {
             background: rgba(16, 185, 129, 0.16) !important;
             color: #34d399 !important;
@@ -8739,7 +8748,7 @@
         } catch (e) {}
       }
 
-      const TIMESTAMP_TOKEN_RE = /^(?:just\s*now|now|a\s+moment\s+ago|(?:a|an|\d+)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago|\d+\s*(?:s|sec|m|min|h|hr|d|w|mo|y)\s*ago|yesterday|today|\d{1,2}:\d{2}(?:\s*(?:AM|PM))?|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|今天)$/i;
+      const TIMESTAMP_TOKEN_RE = /^(?:just\s*now|now|a\s+moment\s+ago|(?:a|an|\d+)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago|\d+\s*(?:s|sec|m|min|h|hr|d|w|mo|y)\s*ago|yesterday|today|\d{1,2}:\d{2}(?:\s*(?:AM|PM))?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}(?:\s+at\s+\d{1,2}:\d{2}\s*(?:AM|PM)?)?|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|今天)$/i;
 
       function isTimestampToken(str) {
         if (!str) return false;
@@ -8749,9 +8758,33 @@
       function stripTimestampNoise(text) {
         if (!text) return '';
         return String(text)
+          // 移除可能混入的完整日期悬浮提示 (如 "November 11, 2026 at 5:48 PM")
+          .replace(/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}\s+at\s+\d{1,2}:\d{2}\s*(?:AM|PM)?/gi, '')
           // 移除末尾独立成行或直接粘连在末尾的相对时间戳 (如 "just now", "42m ago", "2 hours ago", "刚刚" 等)
           .replace(/(?:\r?\n|\s)*(?:just\s*now|a\s+moment\s+ago|(?:a|an|\d+)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago|\d+\s*(?:s|sec|m|min|h|hr|d|w|mo|y)\s*ago|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前)\s*$/i, '')
           .trim();
+      }
+
+      function getOutermostUserTurn(el) {
+        if (!el) return null;
+        let cur = el.closest('.group\\/user-input-step, [class*="user-input-step"]');
+        while (cur && cur.parentElement) {
+          const upper = cur.parentElement.closest('.group\\/user-input-step, [class*="user-input-step"]');
+          if (upper) cur = upper;
+          else break;
+        }
+        return cur;
+      }
+
+      function getUserTurnElements(root = document) {
+        if (!root || !root.querySelectorAll) return [];
+        const raw = root.querySelectorAll('.group\\/user-input-step, [class*="user-input-step"]');
+        const set = new Set();
+        for (const el of raw) {
+          const top = getOutermostUserTurn(el);
+          if (top) set.add(top);
+        }
+        return Array.from(set);
       }
 
       function getPinnedList(convoId = null) {
@@ -9741,6 +9774,7 @@
 
       // 7. 提取用户提示词数据 (User Prompt Data)
       function extractUserPromptData(uTurn) {
+        uTurn = getOutermostUserTurn(uTurn) || uTurn;
         let markdownText = '';
         let stepIndex = null;
         let messageTimestamp = null;
@@ -9776,26 +9810,9 @@
 
         if (!markdownText && uTurn) {
           const clone = uTurn.cloneNode(true);
-          // 1. 优先将包含复制/图钉按钮的整个底部操作栏（含 just now / 42m ago 时间戳）整体移除
-          const cloneCopyBtn = clone.querySelector('button[data-tooltip-id*="copy-user-message"], button[aria-label*="Copy prompt" i], button[aria-label*="Copy" i], .agy-user-pin-btn');
-          if (cloneCopyBtn) {
-            let actionBar = cloneCopyBtn.parentElement;
-            while (actionBar && actionBar !== clone && actionBar.parentElement && actionBar.parentElement !== clone) {
-              const parentLen = (actionBar.parentElement.textContent || '').trim().length;
-              const selfLen = (actionBar.textContent || '').trim().length;
-              if (parentLen - selfLen <= 25) {
-                actionBar = actionBar.parentElement;
-              } else {
-                break;
-              }
-            }
-            if (actionBar && actionBar !== clone) {
-              actionBar.remove();
-            }
-          }
-          // 2. 移除所有按钮、图标、工具栏及时间节点
-          clone.querySelectorAll('button, svg, time, [datetime], [role="toolbar"], .agy-user-pin-btn, [class*="user-input-step-buttons"]').forEach(el => el.remove());
-          // 3. 移除任何仅包含时间戳文本 (如 "just now", "42m ago", "Yesterday" 等) 的叶子节点
+          // 1. 移除所有按钮、图标、工具栏、悬浮提示及时间标签节点
+          clone.querySelectorAll('button, svg, time, [datetime], [role="toolbar"], [role="tooltip"], [data-tooltip-id], .agy-user-pin-btn, [class*="user-input-step-buttons"]').forEach(el => el.remove());
+          // 2. 移除任何仅包含时间戳文本 (如 "just now", "2h ago", "42m ago", "November 11, 2026 at 5:48 PM" 等) 的叶子节点
           clone.querySelectorAll('span, div, p, small').forEach(el => {
             if (el.children.length === 0 && isTimestampToken(el.textContent)) {
               el.remove();
@@ -9907,6 +9924,7 @@
       }
 
       function findPinnedItemForUserTurn(uTurn, list = null) {
+        uTurn = getOutermostUserTurn(uTurn) || uTurn;
         if (!uTurn) return null;
         const currentList = list || getPinnedList();
         if (!currentList || currentList.length === 0) return null;
@@ -9914,7 +9932,8 @@
         if (promptItems.length === 0) return null;
 
         // 1. 已记录的 DOM 属性精确比对
-        const storedHash = uTurn.getAttribute('data-agy-summary-hash');
+        const storedHash = uTurn.getAttribute('data-agy-summary-hash') ||
+                           uTurn.querySelector?.('[data-agy-summary-hash]')?.getAttribute('data-agy-summary-hash');
         if (storedHash) {
           const item = promptItems.find(p => p.hash === storedHash || p.id === storedHash);
           if (item) return item;
@@ -9952,7 +9971,7 @@
         const list = getPinnedList();
 
         // A. 用户发出后的提示词右下角：放置在复制和 Undo 前面，提取【提示词】
-        const userTurns = document.querySelectorAll('.group\\/user-input-step, [class*="user-input-step"]');
+        const userTurns = getUserTurnElements(document);
         for (const uTurn of userTurns) {
           const copyBtn = uTurn.querySelector('button[data-tooltip-id*="copy-user-message"], button[aria-label*="Copy prompt" i], button[aria-label*="Copy" i]');
           if (!copyBtn) continue;
@@ -9969,15 +9988,18 @@
             uPinBtn.addEventListener('click', (e) => {
               e.preventDefault();
               e.stopPropagation();
+              const topTurn = getOutermostUserTurn(uPinBtn) || uTurn;
               const curList = getPinnedList();
-              const existingItem = findPinnedItemForUserTurn(uTurn, curList);
+              const existingItem = findPinnedItemForUserTurn(topTurn, curList);
               if (existingItem) {
-                uTurn.removeAttribute('data-agy-summary-hash');
+                topTurn.removeAttribute('data-agy-summary-hash');
+                uPinBtn.removeAttribute('data-agy-summary-hash');
                 removePinItem(existingItem.id || existingItem.hash);
               } else {
-                const { markdownText, hash, title, stepIndex, messageTimestamp, turnIndex } = extractUserPromptData(uTurn);
+                const { markdownText, hash, title, stepIndex, messageTimestamp, turnIndex } = extractUserPromptData(topTurn);
                 if (!markdownText) return;
-                uTurn.setAttribute('data-agy-summary-hash', hash);
+                topTurn.setAttribute('data-agy-summary-hash', hash);
+                uPinBtn.setAttribute('data-agy-summary-hash', hash);
                 addPinItem({
                   id: 'pin_' + Date.now(),
                   hash,
@@ -9988,17 +10010,20 @@
                   messageTimestamp: messageTimestamp || null,
                   turnIndex: typeof turnIndex === 'number' ? turnIndex : null,
                   timestamp: Date.now()
-                }, uTurn);
+                }, topTurn);
               }
             });
 
             btnRow.insertBefore(uPinBtn, copyBtn);
           }
 
-          // 同步用户提示词图钉的激活态 (统一绿色常驻显示，直到 unpin)
+          // 同步用户提示词图钉的激活态 (红色高亮常驻显示，直到 unpin)
           const matchedPrompt = findPinnedItemForUserTurn(uTurn, list);
           if (matchedPrompt) {
-            if (matchedPrompt.hash) uTurn.setAttribute('data-agy-summary-hash', matchedPrompt.hash);
+            if (matchedPrompt.hash) {
+              uTurn.setAttribute('data-agy-summary-hash', matchedPrompt.hash);
+              uPinBtn.setAttribute('data-agy-summary-hash', matchedPrompt.hash);
+            }
             setPinButtonActiveState(uPinBtn, uTurn, true, 'Prompt pinned (Click to unpin)', 'Pin prompt');
           } else {
             setPinButtonActiveState(uPinBtn, uTurn, false, 'Prompt pinned (Click to unpin)', 'Pin prompt');
