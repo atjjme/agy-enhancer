@@ -211,6 +211,12 @@
       border-color: rgba(244, 63, 94, 0.3);
     }
 
+    .status-capsule.warning {
+      background: rgba(245, 158, 11, 0.14);
+      color: #f59e0b;
+      border-color: rgba(245, 158, 11, 0.38);
+    }
+
     .pulse-dot {
       width: 7px;
       height: 7px;
@@ -1247,6 +1253,16 @@
         <button class="btn-reconnect" onclick="fetchLiveConfig()" data-i18n="offline_btn_retry">检测服务</button>
       </div>
 
+      <!-- CDP 调试端口未开启提示 -->
+      <div class="offline-notice-bar" id="cdpNoticeBar">
+        <div class="offline-icon">🔌</div>
+        <div class="offline-text">
+          <h4 data-i18n="cdp_missing_title">Antigravity 未开启调试端口（需重启客户端）</h4>
+          <p data-i18n="cdp_missing_desc">已自动为 Antigravity 快捷方式添加 --remote-debugging-port=0，请完全退出并重新打开 Antigravity 即可恢复生效。</p>
+        </div>
+        <button class="btn-reconnect" id="btnFixCdpShortcuts" onclick="fixAntigravityCdpShortcuts()" data-i18n="cdp_fix_btn">重新修复快捷方式</button>
+      </div>
+
       <!-- 搜索过滤条 -->
       <div class="search-result-hint" id="searchResultHint">
         <span>🔍 <span data-i18n="search_matching">搜索结果过滤中</span></span>
@@ -1710,9 +1726,15 @@
         conn_connecting: '连接守护服务中...',
         conn_online: '守护服务在线 (实时同步)',
         conn_offline: '守护服务离线',
+        conn_cdp_missing: '客户端需重启以生效',
+        conn_waiting_client: '守护在线 (等待客户端)',
         offline_welcome: '守护服务未运行 (Daemon Offline)',
         offline_notice: '请在根目录双击运行 agy-enhancer.exe 启动本地静默守护进程，即可点亮本界面并实现即时热重载。',
         offline_btn_retry: '检测服务',
+        cdp_missing_title: 'Antigravity 未开启调试端口（需重启客户端）',
+        cdp_missing_desc: '已自动为 Antigravity 快捷方式添加 --remote-debugging-port=0，请完全退出并重新打开 Antigravity 即可恢复生效。',
+        cdp_fix_btn: '重新修复快捷方式',
+        cdp_fix_done: '快捷方式已检查并修复，请完全退出并重启 Antigravity。',
         master_title: '全局总控',
         master_active_tag: '● 运行状态活跃',
         master_active_desc: '开启时全面激活各项注入功能；关闭时彻底休眠，客户端不挂载任何事件与监听器，100% 恢复官方原生纯净状态。',
@@ -1821,9 +1843,15 @@
         conn_connecting: '正在連接守護服務...',
         conn_online: '守護服務在線 (即時同步)',
         conn_offline: '守護服務離線',
+        conn_cdp_missing: '客戶端需重啟以生效',
+        conn_waiting_client: '守護在線 (等待客戶端)',
         offline_welcome: '守護服務未運行 (Daemon Offline)',
         offline_notice: '請在根目錄執行 agy-enhancer.exe 啟動本機守護程序以啟用全部功能。',
         offline_btn_retry: '檢測服務',
+        cdp_missing_title: 'Antigravity 未開啟調試端口（需重啟客戶端）',
+        cdp_missing_desc: '已自動為 Antigravity 捷徑加入 --remote-debugging-port=0，請完全退出並重新開啟 Antigravity 即可恢復生效。',
+        cdp_fix_btn: '重新修復捷徑',
+        cdp_fix_done: '捷徑已檢查並修復，請完全退出並重啟 Antigravity。',
         master_title: '全域總控',
         master_active_tag: '● 運行狀態活躍',
         master_active_desc: '開啟時全面啟動各項注入功能；關閉時徹底休眠，100% 恢復官方原生純淨狀態。',
@@ -1932,9 +1960,15 @@
         conn_connecting: 'Connecting to daemon...',
         conn_online: 'Daemon Online (Live Sync)',
         conn_offline: 'Daemon Offline',
+        conn_cdp_missing: 'Restart Antigravity Required',
+        conn_waiting_client: 'Daemon Online (Waiting Client)',
         offline_welcome: 'Daemon Offline',
         offline_notice: 'Please run agy-enhancer.exe in the root folder to start the daemon service for real-time hot-reloading.',
         offline_btn_retry: 'Check Service',
+        cdp_missing_title: 'Antigravity Debug Port Not Active (Restart Required)',
+        cdp_missing_desc: 'Added --remote-debugging-port=0 to Antigravity shortcuts automatically. Fully quit and reopen Antigravity to activate enhancements.',
+        cdp_fix_btn: 'Re-apply Shortcut Fix',
+        cdp_fix_done: 'Shortcuts verified and updated. Please fully quit and restart Antigravity.',
         master_title: 'Master Control',
         master_active_tag: '● RUNNING ACTIVE',
         master_active_desc: 'Active enables all enhancements. Off ensures 100% native pure client state.',
@@ -2371,6 +2405,7 @@
       const capsule = document.getElementById('connCapsule');
       const label = document.getElementById('connLabel');
       const noticeBar = document.getElementById('offlineNoticeBar');
+      const cdpNoticeBar = document.getElementById('cdpNoticeBar');
       const lang = getEffectiveLang();
       const dict = I18N_LOCAL[lang] || I18N_LOCAL['zh-CN'];
 
@@ -2380,8 +2415,7 @@
         const data = await res.json();
 
         if (data.success && data.config) {
-          capsule.classList.remove('disconnected');
-          label.textContent = dict['conn_online'];
+          capsule.classList.remove('disconnected', 'warning');
           noticeBar.classList.remove('active');
 
           if (data.status && data.status.version) {
@@ -2407,17 +2441,57 @@
             applyTheme();
           }
 
+          const updatedDict = I18N_LOCAL[getEffectiveLang()] || I18N_LOCAL['zh-CN'];
+          const status = data.status || {};
+          if (status.cdpConnected === true) {
+            label.textContent = updatedDict['conn_online'];
+            if (cdpNoticeBar) cdpNoticeBar.classList.remove('active');
+          } else if (status.cdpReason === 'missing_cdp_port') {
+            capsule.classList.add('warning');
+            label.textContent = updatedDict['conn_cdp_missing'];
+            if (cdpNoticeBar) cdpNoticeBar.classList.add('active');
+          } else {
+            label.textContent = updatedDict['conn_waiting_client'] || updatedDict['conn_online'];
+            if (cdpNoticeBar) cdpNoticeBar.classList.remove('active');
+          }
+
           isDirty = false;
           const dock = document.getElementById('dockStatus');
           dock.classList.remove('dirty');
-          document.getElementById('dockStatusText').textContent = dict['dock_synced'];
+          document.getElementById('dockStatusText').textContent = updatedDict['dock_synced'];
           updateVisualHierarchy();
           initUpdateCheckOnLoad(data.config);
         }
       } catch (err) {
+        capsule.classList.remove('warning');
         capsule.classList.add('disconnected');
         label.textContent = dict['conn_offline'];
         noticeBar.classList.add('active');
+        if (cdpNoticeBar) cdpNoticeBar.classList.remove('active');
+      }
+    }
+
+    async function fixAntigravityCdpShortcuts() {
+      const btn = document.getElementById('btnFixCdpShortcuts');
+      if (btn) btn.disabled = true;
+      const dict = I18N_LOCAL[getEffectiveLang()] || I18N_LOCAL['zh-CN'];
+      try {
+        const res = await fetch(`${API_BASE}/api/cdp/fix-shortcuts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          showToast(dict['cdp_fix_done']);
+          await fetchLiveConfig();
+        } else {
+          showToast(data?.error || 'Failed');
+        }
+      } catch (err) {
+        showToast(dict['toast_save_err'] || 'Request failed');
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 

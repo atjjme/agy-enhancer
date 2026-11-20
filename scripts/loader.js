@@ -265,6 +265,124 @@ function setAutostart(enable) {
   }
 }
 
+let lastShortcutCheckResult = null;
+let lastShortcutAutoCheckTime = 0;
+let cdpStatusReason = 'initializing';
+let lastNoPortLogTime = 0;
+let cachedProcessCdpInfo = { time: 0, running: false, port: null, userDataDir: null };
+
+function normalizeStringArray(val) {
+  if (Array.isArray(val)) return val.map(v => String(v)).filter(Boolean);
+  if (typeof val === 'string' && val.trim()) return [val.trim()];
+  return [];
+}
+
+function configureAntigravityShortcuts(enable = true) {
+  const result = {
+    enable: Boolean(enable),
+    updated: [],
+    alreadyConfigured: [],
+    removed: [],
+    errors: []
+  };
+
+  try {
+    const modeFlag = enable ? '$true' : '$false';
+    const psScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+$enableMode = ${modeFlag}
+$wsh = New-Object -ComObject WScript.Shell
+$dirs = @(
+  (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'),
+  (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'),
+  [Environment]::GetFolderPath('Desktop'),
+  [Environment]::GetFolderPath('CommonDesktopDirectory')
+) | Where-Object { $_ -and (Test-Path $_) }
+
+$updated = New-Object System.Collections.Generic.List[string]
+$alreadyConfigured = New-Object System.Collections.Generic.List[string]
+$removed = New-Object System.Collections.Generic.List[string]
+$errors = New-Object System.Collections.Generic.List[string]
+$seen = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
+
+foreach ($dir in $dirs) {
+  $recurse = ($dir -like '*Start Menu\\Programs*')
+  $files = if ($recurse) { Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue } else { Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -ErrorAction SilentlyContinue }
+  foreach ($f in $files) {
+    if (-not $seen.Add($f.FullName)) { continue }
+    try {
+      $sc = $wsh.CreateShortcut($f.FullName)
+      $target = [string]$sc.TargetPath
+      if ($target -notmatch '\\\\antigravity\\.exe$') { continue }
+      $args = [string]$sc.Arguments
+      if ($enableMode) {
+        if ($args -match '(?i)(?:^|\\s)--remote-debugging-port(?:=\\d+|\\s+\\d+)?(?:\\s|$)') {
+          $alreadyConfigured.Add($f.FullName)
+        } else {
+          $newArgs = if ([string]::IsNullOrWhiteSpace($args)) { '--remote-debugging-port=0' } else { ($args.Trim() + ' --remote-debugging-port=0') }
+          $sc.Arguments = $newArgs
+          $sc.Save()
+          $updated.Add($f.FullName)
+        }
+      } else {
+        if ($args -match '(?i)--remote-debugging-port(?:=\\d+|\\s+\\d+)?') {
+          $cleaned = [System.Text.RegularExpressions.Regex]::Replace($args, '(?i)(?:^|\\s+)--remote-debugging-port(?:=\\d+|\\s+\\d+)?', ' ').Trim()
+          $cleaned = [System.Text.RegularExpressions.Regex]::Replace($cleaned, '\\s{2,}', ' ')
+          $sc.Arguments = $cleaned
+          $sc.Save()
+          $removed.Add($f.FullName)
+        }
+      }
+    } catch {
+      $errors.Add(($f.FullName + ': ' + $_.Exception.Message))
+    }
+  }
+}
+
+[PSCustomObject]@{
+  updated = @($updated)
+  alreadyConfigured = @($alreadyConfigured)
+  removed = @($removed)
+  errors = @($errors)
+} | ConvertTo-Json -Compress
+`;
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    const rawOut = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
+      encoding: 'utf8',
+      timeout: 6000
+    }).trim();
+
+    if (rawOut) {
+      const parsed = JSON.parse(rawOut);
+      result.updated = normalizeStringArray(parsed.updated);
+      result.alreadyConfigured = normalizeStringArray(parsed.alreadyConfigured);
+      result.removed = normalizeStringArray(parsed.removed);
+      result.errors = normalizeStringArray(parsed.errors);
+    }
+
+    lastShortcutCheckResult = result;
+    lastShortcutAutoCheckTime = Date.now();
+
+    if (result.updated.length > 0) {
+      log(`[CDP Shortcuts] Added --remote-debugging-port=0 to shortcuts: ${JSON.stringify(result.updated)}`);
+    } else if (result.removed.length > 0) {
+      log(`[CDP Shortcuts] Removed --remote-debugging-port from shortcuts: ${JSON.stringify(result.removed)}`);
+    } else if (enable && result.alreadyConfigured.length > 0) {
+      log(`[CDP Shortcuts] Verified ${result.alreadyConfigured.length} Antigravity shortcut(s) already configured.`);
+    } else if (enable) {
+      log('[CDP Shortcuts] No Antigravity.exe shortcuts found in Start Menu, TaskBar, or Desktop.');
+    }
+    if (result.errors.length > 0) {
+      log(`[CDP Shortcuts Warning] Errors updating shortcuts: ${JSON.stringify(result.errors)}`);
+    }
+  } catch (e) {
+    result.errors.push(e?.message || String(e));
+    log('[CDP Shortcuts Error]', e?.message || e);
+  }
+
+  return result;
+}
+
 function isSystemTrayRunning() {
   try {
     const out = execSync('tasklist /FI "IMAGENAME eq agy-tray.exe" /NH', { encoding: 'utf8', timeout: 2000 });
@@ -446,14 +564,131 @@ function resolveCleanDiskPath(rawPath) {
   return cleanPath;
 }
 
-function getActivePortInfo() {
-  if (!fs.existsSync(activePortFile)) return null;
+function httpGetJson(url, timeoutMs = 600) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, res => {
+      if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
+      let d = '';
+      res.on('data', c => d += c);
+      res.on('end', () => {
+        try { resolve(JSON.parse(d)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error('timeout')); });
+  });
+}
+
+function readPortFromDevToolsFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
   try {
-    const lines = fs.readFileSync(activePortFile, 'utf8').trim().split('\n');
+    const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n');
     const port = parseInt(lines[0].trim(), 10);
-    return isNaN(port) ? null : port;
+    return (!isNaN(port) && port > 0 && port <= 65535) ? port : null;
   } catch (e) {
     return null;
+  }
+}
+
+function parseAntigravityProcessInfo(rawOutput) {
+  const info = { time: Date.now(), running: false, port: null, userDataDir: null };
+  const text = String(rawOutput || '').trim();
+  if (!text) return info;
+  try {
+    const proc = JSON.parse(text);
+    const procItem = Array.isArray(proc) ? proc[0] : proc;
+    if (!procItem || !procItem.ProcessId) return info;
+    info.running = true;
+    const cmdLine = String(procItem.CommandLine || '');
+    const portMatch = cmdLine.match(/--remote-debugging-port(?:=|\s+)(\d+)/i);
+    if (portMatch) {
+      const p = parseInt(portMatch[1], 10);
+      if (!isNaN(p) && p > 0 && p <= 65535) info.port = p;
+    }
+    const dirMatch = cmdLine.match(/--user-data-dir=(?:"([^"]+)"|(\S+))/i);
+    if (dirMatch) {
+      info.userDataDir = (dirMatch[1] || dirMatch[2] || '').trim() || null;
+    }
+  } catch (e) {}
+  return info;
+}
+
+let processInspectInFlight = null;
+function inspectRunningAntigravityProcess(force = false) {
+  const now = Date.now();
+  if (!force && (now - cachedProcessCdpInfo.time < 8000)) {
+    return Promise.resolve(cachedProcessCdpInfo);
+  }
+  if (processInspectInFlight) return processInspectInFlight;
+
+  const psScript = `Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -notmatch '--type=' } | Select-Object -First 1 ProcessId, CommandLine | ConvertTo-Json -Compress`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+
+  processInspectInFlight = new Promise((resolve) => {
+    exec(`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, { encoding: 'utf8', timeout: 4000 }, (err, stdout) => {
+      processInspectInFlight = null;
+      if (!err) {
+        cachedProcessCdpInfo = parseAntigravityProcessInfo(stdout);
+      } else {
+        cachedProcessCdpInfo = { ...cachedProcessCdpInfo, time: Date.now() };
+      }
+      resolve(cachedProcessCdpInfo);
+    });
+  });
+  return processInspectInFlight;
+}
+
+function getActivePortCandidates() {
+  const candidates = [];
+  const seen = new Set();
+  const addCandidate = (port, source, verifyAntigravity) => {
+    const p = parseInt(port, 10);
+    if (isNaN(p) || p <= 0 || p > 65535 || seen.has(p)) return;
+    seen.add(p);
+    candidates.push({ port: p, source, verifyAntigravity: Boolean(verifyAntigravity) });
+  };
+
+  // 1. 默认 %APPDATA%\antigravity\DevToolsActivePort
+  const defaultPort = readPortFromDevToolsFile(activePortFile);
+  if (defaultPort) addCandidate(defaultPort, 'DevToolsActivePort', false);
+
+  // 2. 运行中进程指定了自定义 --user-data-dir 时的 DevToolsActivePort
+  if (cachedProcessCdpInfo.userDataDir) {
+    const customPort = readPortFromDevToolsFile(path.join(cachedProcessCdpInfo.userDataDir, 'DevToolsActivePort'));
+    if (customPort) addCandidate(customPort, 'ProcessUserDataDir', false);
+  }
+
+  // 3. 运行中进程命令行显式指定的端口
+  if (cachedProcessCdpInfo.port) {
+    addCandidate(cachedProcessCdpInfo.port, 'ProcessCommandLine', false);
+  }
+
+  // 4. 环境变量或配置中手动指定的 CDP_PORT（需校验 User-Agent 防误连）
+  const envPort = parseInt(process.env.AGY_CDP_PORT || '', 10);
+  if (!isNaN(envPort) && envPort > 0) addCandidate(envPort, 'Env:AGY_CDP_PORT', true);
+
+  try {
+    const cfg = getStoredConfig();
+    const cfgPort = parseInt(cfg.CDP_PORT || '', 10);
+    if (!isNaN(cfgPort) && cfgPort > 0) addCandidate(cfgPort, 'Config:CDP_PORT', true);
+  } catch (e) {}
+
+  // 5. 标准调试回退端口 9222（严格校验 User-Agent 包含 Antigravity）
+  addCandidate(9222, 'Fallback:9222', true);
+
+  return candidates;
+}
+
+async function isAntigravityCdpPort(port) {
+  try {
+    const ver = await httpGetJson(`http://127.0.0.1:${port}/json/version`, 500);
+    const ua = String(ver?.['User-Agent'] || '').toLowerCase();
+    return ua.includes('antigravity');
+  } catch (e) {
+    return false;
   }
 }
 
@@ -465,22 +700,58 @@ async function connectAndAttach() {
     return;
   }
 
-  const port = getActivePortInfo();
-  if (!port) return;
+  const candidates = getActivePortCandidates();
+  if (candidates.length === 0) return;
 
   isConnecting = true;
   try {
-    const pages = await new Promise((resolve, reject) => {
-      const req = http.get(`http://127.0.0.1:${port}/json/list`, res => {
-        let d = '';
-        res.on('data', c => d += c);
-        res.on('end', () => {
-          try { resolve(JSON.parse(d)); } catch (e) { reject(e); }
-        });
-      });
-      req.on('error', reject);
-      req.setTimeout(600, () => { req.destroy(); reject(new Error('timeout')); });
-    });
+    let matchedPort = null;
+    let pages = null;
+
+    for (const cand of candidates) {
+      try {
+        if (cand.verifyAntigravity) {
+          const isAgy = await isAntigravityCdpPort(cand.port);
+          if (!isAgy) continue;
+        }
+        const list = await httpGetJson(`http://127.0.0.1:${cand.port}/json/list`, 600);
+        if (Array.isArray(list)) {
+          matchedPort = cand.port;
+          pages = list;
+          break;
+        }
+      } catch (e) {}
+    }
+
+    if (!matchedPort || !pages) {
+      const procInfo = await inspectRunningAntigravityProcess();
+      const now = Date.now();
+      if (procInfo.running) {
+        cdpStatusReason = 'missing_cdp_port';
+        if (now - lastNoPortLogTime >= 60000) {
+          lastNoPortLogTime = now;
+          log('[CDP Diagnostic] Detected running Antigravity.exe without CDP port (DevToolsActivePort missing). Restart Antigravity via updated shortcut (--remote-debugging-port=0) to activate injection.');
+        }
+        if (now - lastShortcutAutoCheckTime >= 60000) {
+          try {
+            const cfg = getStoredConfig();
+            if (cfg.ENABLE_MASTER !== false) {
+              configureAntigravityShortcuts(true);
+            } else {
+              lastShortcutAutoCheckTime = now;
+            }
+          } catch (e) {
+            lastShortcutAutoCheckTime = now;
+          }
+        }
+      } else {
+        cdpStatusReason = 'waiting_client';
+      }
+      isConnecting = false;
+      return;
+    }
+
+    const port = matchedPort;
 
     // 过滤掉启动屏 (data:)、空白页 (about:)、调试器 (devtools:)、插件 iframe (plugin:) 及本地设置页 (:37210)
     const validPages = pages.filter(p => {
@@ -498,6 +769,7 @@ async function connectAndAttach() {
     const localAppPage = validPages.find(p => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(p.url));
     const page = chatPage || localAppPage || validPages[0];
     if (!page) {
+      cdpStatusReason = 'page_not_ready';
       isConnecting = false;
       return;
     }
@@ -529,6 +801,7 @@ async function connectAndAttach() {
 
     ws.onopen = () => {
       isConnecting = false;
+      cdpStatusReason = 'connected';
       connectionEstablishedTime = Date.now();
       log(`CDP connected [port: ${port}], enabling Page & Runtime`);
       ws.send(JSON.stringify({ id: 1, method: 'Page.enable' }));
@@ -736,6 +1009,7 @@ async function connectAndAttach() {
       currentPageId = null;
       currentIsMainChat = false;
       isConnecting = false;
+      cdpStatusReason = 'waiting_client';
       if (isShuttingDown) return;
       log(`CDP disconnected, reconnecting...`);
       setTimeout(connectAndAttach, 100);
@@ -2061,6 +2335,12 @@ function startEmbeddedSettingsServer() {
 
     if (req.method === 'GET' && urlPath === '/api/config') {
       const config = getStoredConfig();
+      const wsOpenState = (typeof WebSocket !== 'undefined' && WebSocket.OPEN) ? WebSocket.OPEN : 1;
+      const cdpConnected = Boolean(currentWs && currentWs.readyState === wsOpenState);
+      const shortcutsConfigured = Boolean(
+        lastShortcutCheckResult &&
+        ((lastShortcutCheckResult.updated?.length || 0) + (lastShortcutCheckResult.alreadyConfigured?.length || 0) > 0)
+      );
 
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
@@ -2070,9 +2350,26 @@ function startEmbeddedSettingsServer() {
           serverPid: process.pid,
           daemonRunning: true,
           daemonPid: process.pid,
-          version: getAppVersion()
+          version: getAppVersion(),
+          cdpConnected,
+          cdpPort: cdpConnected ? lastPort : null,
+          cdpReason: cdpConnected ? 'connected' : cdpStatusReason,
+          shortcutsConfigured,
+          updatedShortcuts: lastShortcutCheckResult?.updated || []
         }
       }));
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/cdp/fix-shortcuts') {
+      try {
+        const result = configureAntigravityShortcuts(true);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ success: true, result }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ success: false, error: err?.message || 'Internal error' }));
+      }
       return;
     }
 
@@ -2658,6 +2955,11 @@ try {
     manageSystemTray(true);
   } else {
     log('[Startup Init] System tray is disabled by configuration. Running silently in pure background.');
+  }
+
+  // 4. 自动为 Antigravity 快捷方式补齐 --remote-debugging-port=0（兼容 v2.33.0+ 默认关闭 CDP 的变更）
+  if (initialConfig.ENABLE_MASTER !== false) {
+    configureAntigravityShortcuts(true);
   }
 } catch (initErr) {
   log('[Startup Init Error]', initErr?.message || initErr);
