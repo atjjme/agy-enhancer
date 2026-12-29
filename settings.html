@@ -1450,7 +1450,7 @@
               <span class="item-title" data-i18n="sw_fork_convo_title">会话切片分叉与分支创建 (Create fork)</span>
               <span class="item-tag recommended" data-i18n="tag_recommended">协作利器</span>
             </div>
-            <div class="item-desc" data-i18n="sw_fork_convo_desc">允许从任一消息节点一键复制切片并新建对话分支，自动前缀规范化命名，支持并行探索多种解决方案。</div>
+            <div class="item-desc" data-i18n="sw_fork_convo_desc">客户端已原生提供会话分叉，默认关闭；仅在需要 AI 回复右键快捷分叉、解锁历史节点分叉或自动命名时开启。</div>
           </div>
           <label class="switch-ui">
             <input type="checkbox" id="ENABLE_FORK_CONVERSATION">
@@ -1766,7 +1766,7 @@
         sec_worktree_title: '分支与工作树',
         sec_worktree_subtitle: '一键分叉会话、清理失效分支与配置跨分支同步',
         sw_fork_convo_title: '会话切片分叉与分支创建 (Create fork)',
-        sw_fork_convo_desc: '允许从任一消息节点一键复制切片并新建对话分支，自动前缀规范化命名，支持并行探索多种解决方案。',
+        sw_fork_convo_desc: '客户端已原生提供会话分叉，默认关闭；仅在需要 AI 回复右键快捷分叉、解锁历史节点分叉或自动命名时开启。',
         sw_worktree_mgmt_title: '分支与工作树列表快捷管理',
         sw_worktree_mgmt_desc: '在顶部工作树下拉面板中显示悬停删除垃圾桶，并提供右键复制名称/路径、在终端/资源管理器打开等菜单。',
         sw_worktree_auto_sync_title: '开分支自动同步本地配置与共享编译缓存',
@@ -1884,7 +1884,7 @@
         sec_worktree_title: '分支與工作樹',
         sec_worktree_subtitle: '一鍵分叉對話與清理失效分支',
         sw_fork_convo_title: '對話切片分叉與分支建立 (Create fork)',
-        sw_fork_convo_desc: '從任意節點克隆切片並開闢新對話分支。',
+        sw_fork_convo_desc: '用戶端已原生提供對話分叉，預設關閉；僅在需要 AI 回覆右鍵快捷分叉、解鎖歷史節點分叉或自動命名時開啟。',
         sw_worktree_mgmt_title: '分支與工作樹列表快捷管理',
         sw_worktree_mgmt_desc: '在下拉清單中提供刪除垃圾桶與完整右鍵選單。',
         sw_worktree_auto_sync_title: '開分支自動同步配置與共用編譯快取',
@@ -2002,7 +2002,7 @@
         sec_worktree_title: 'Worktree & Branch',
         sec_worktree_subtitle: 'Fork conversations and synchronize build caches',
         sw_fork_convo_title: 'Conversation Forking & Branching (Create fork)',
-        sw_fork_convo_desc: 'Clones conversation slices into new branches with automatic naming.',
+        sw_fork_convo_desc: 'Native conversation forking is now built in (off by default). Enable only if you need right-click quick fork, historical-step unlock, or auto-naming.',
         sw_worktree_mgmt_title: 'Worktree & Branch Quick Management',
         sw_worktree_mgmt_desc: 'Enables hover trash button and rich context menus in branch dropdowns.',
         sw_worktree_auto_sync_title: 'Worktree Auto-Sync & Shared Build Cache',
@@ -2245,7 +2245,7 @@
       ENABLE_SCROLL_PERSISTENCE: true,
       ENABLE_SMART_UNREAD: false, // 智能未读默认关闭
       ENABLE_PINNED_SUMMARY: true,
-      ENABLE_FORK_CONVERSATION: true,
+      ENABLE_FORK_CONVERSATION: false,
       ENABLE_WORKTREE_MANAGEMENT: true,
       ENABLE_WORKTREE_AUTO_SYNC: true,
       ENABLE_CONTEXT_MENU: true,

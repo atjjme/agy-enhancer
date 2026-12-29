@@ -47,7 +47,7 @@
     ENABLE_BLOCK_SIDEBAR_COPY: true,
 
     // 【会话分叉】是否开启会话切片分叉与分支创建功能（独立开关，并在右键菜单中提供入口）
-    ENABLE_FORK_CONVERSATION: true,
+    ENABLE_FORK_CONVERSATION: false,
 
     // 【工作树管理】是否开启分支与工作树快捷管理、悬停删除与右键菜单（受全局右键与独立开关控制）
     ENABLE_WORKTREE_MANAGEMENT: true,
@@ -2395,7 +2395,7 @@
 
     // 纯被动事件响应：由会话切换事件触发重命名，最多轻试 8 次，无常驻后台轮询
     function applyPendingForkRename(newConvoId) {
-      if (USER_CONFIG.ENABLE_FORK_CONVERSATION === false) return;
+      if (!USER_CONFIG.ENABLE_FORK_CONVERSATION) return;
       if (!pendingForkBranchRename || !newConvoId) return;
       if (pendingForkBranchRename.sourceConvoId && pendingForkBranchRename.sourceConvoId === newConvoId) return;
       if (Date.now() - pendingForkBranchRename.timestamp > 30000) {
@@ -6016,7 +6016,7 @@
           }
         );
 
-        if (USER_CONFIG.ENABLE_FORK_CONVERSATION !== false) {
+        if (USER_CONFIG.ENABLE_FORK_CONVERSATION) {
           items.push({
             label: 'Create fork in current workspace',
             icon: 'fork',
@@ -6720,18 +6720,20 @@
 
       document.addEventListener('contextmenu', contextMenuHandler, true);
 
-      // 初始化激活系统原生分叉特性；成功后立即停止轮询，避免永久遍历 React Fiber
-      if (!enableSystemForkingFeature()) {
-        if (forkFeatureTimer) {
-          clearInterval(forkFeatureTimer);
-          forkFeatureTimer = null;
-        }
-        forkFeatureTimer = addInterval(() => {
-          if (enableSystemForkingFeature() && forkFeatureTimer) {
+      // 仅在开启会话分叉增强时激活系统原生分叉特性；成功后立即停止轮询，避免永久遍历 React Fiber
+      if (USER_CONFIG.ENABLE_FORK_CONVERSATION) {
+        if (!enableSystemForkingFeature()) {
+          if (forkFeatureTimer) {
             clearInterval(forkFeatureTimer);
             forkFeatureTimer = null;
           }
-        }, 3000);
+          forkFeatureTimer = addInterval(() => {
+            if (enableSystemForkingFeature() && forkFeatureTimer) {
+              clearInterval(forkFeatureTimer);
+              forkFeatureTimer = null;
+            }
+          }, 3000);
+        }
       }
     }
 
