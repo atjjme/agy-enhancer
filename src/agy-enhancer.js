@@ -105,6 +105,52 @@
     USER_CONFIG.ENABLE_SCROLL_POSITION_PERSISTENCE = INJECTED_CONFIG.ENABLE_SCROLL_PERSISTENCE;
   }
 
+  // 轻量三语字典（跟随 UI_LANG，缺失时回退 navigator.language）
+  function resolveUiLang() {
+    const raw = String(INJECTED_CONFIG.UI_LANG || (typeof navigator !== 'undefined' ? navigator.language : '') || 'en').toLowerCase();
+    if (raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-mo' || raw.includes('hant')) return 'zh-TW';
+    if (raw.startsWith('zh')) return 'zh-CN';
+    return 'en';
+  }
+  const UI_LANG = resolveUiLang();
+  const I18N_LABELS = {
+    askQuestion: { 'zh-CN': '问问题', 'zh-TW': '問問題', en: 'Ask Question' },
+    copyFolderPath: { 'zh-CN': '复制文件夹路径', 'zh-TW': '複製資料夾路徑', en: 'Copy Folder Path' },
+    copiedFolderPath: { 'zh-CN': '已复制所在目录', 'zh-TW': '已複製所在目錄', en: 'Copied folder path' },
+    copiedLinkAddress: { 'zh-CN': '已复制链接地址', 'zh-TW': '已複製連結位址', en: 'Copied link address' }
+  };
+  function agyT(key) {
+    const entry = I18N_LABELS[key];
+    if (!entry) return key;
+    return entry[UI_LANG] || entry.en;
+  }
+
+  function getFallbackHomeDir() {
+    if (typeof window.__AGY_HOME_DIR__ === 'string' && window.__AGY_HOME_DIR__.trim()) {
+      return window.__AGY_HOME_DIR__.trim().replace(/[\\/]+$/, '');
+    }
+    return '';
+  }
+
+  function findMainPromptInput() {
+    const lexicalEditors = Array.from(document.querySelectorAll('[data-lexical-editor="true"][contenteditable="true"]'));
+    if (lexicalEditors.length === 1) return lexicalEditors[0];
+    if (lexicalEditors.length > 1) {
+      const visible = lexicalEditors.filter(el => el.offsetParent !== null && !el.closest('[role="dialog"]'));
+      if (visible.length > 0) return visible[visible.length - 1];
+      return lexicalEditors[lexicalEditors.length - 1];
+    }
+    const textareas = Array.from(document.querySelectorAll('textarea'));
+    const promptTextarea = textareas.find(el => {
+      if (el.offsetParent === null) return false;
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      const ph = (el.getAttribute('placeholder') || '').toLowerCase();
+      return !aria.includes('search') && !ph.includes('search');
+    });
+    if (promptTextarea) return promptTextarea;
+    return document.querySelector('[contenteditable="true"]:not([aria-label*="search" i])');
+  }
+
   // ==================== 1. 全局清理与定时器安全管理机制 ====================
   if (typeof window.__AGY_ENHANCER_CLEANUP__ === 'function') {
     try { window.__AGY_ENHANCER_CLEANUP__(); } catch (e) {}
@@ -153,12 +199,19 @@
   let stopNavScrollAnimation = null;
   let quoteObserver = null;
   let quoteSelectionHandler = null;
+  let quoteScanTimer = null;
+  let toastCollapseTimer = null;
+  let toastResizeObserver = null;
+  let toastWindowResizeHandler = null;
+  let ensureToastMounted = null;
+  let activeRestorationObserver = null;
+  let forkFeatureTimer = null;
+  let worktreeScanRafId = null;
   let contextMenuDocClickHandler = null;
   let contextMenuDocKeydownHandler = null;
   let convoSwitchPopstateHandler = null;
   let typingKeydownHandler = null;
   let worktreeObserver = null;
-  let worktreeContextMenuHandler = null;
   let onHeartbeatProjectArchiver = null;
   let onHeartbeatScrollPersistence = null;
   let onHeartbeatSmartUnread = null;
@@ -246,9 +299,34 @@
       document.removeEventListener('contextmenu', contextMenuHandler, true);
       contextMenuHandler = null;
     }
-    if (worktreeContextMenuHandler) {
-      document.removeEventListener('contextmenu', worktreeContextMenuHandler, true);
-      worktreeContextMenuHandler = null;
+    if (forkFeatureTimer) {
+      clearInterval(forkFeatureTimer);
+      forkFeatureTimer = null;
+    }
+    if (toastCollapseTimer) {
+      clearTimeout(toastCollapseTimer);
+      toastCollapseTimer = null;
+    }
+    if (toastResizeObserver) {
+      try { toastResizeObserver.disconnect(); } catch (e) {}
+      toastResizeObserver = null;
+    }
+    if (toastWindowResizeHandler) {
+      window.removeEventListener('resize', toastWindowResizeHandler);
+      toastWindowResizeHandler = null;
+    }
+    ensureToastMounted = null;
+    if (activeRestorationObserver) {
+      try { activeRestorationObserver.disconnect(); } catch (e) {}
+      activeRestorationObserver = null;
+    }
+    if (worktreeScanRafId) {
+      cancelAnimationFrame(worktreeScanRafId);
+      worktreeScanRafId = null;
+    }
+    if (quoteScanTimer) {
+      clearTimeout(quoteScanTimer);
+      quoteScanTimer = null;
     }
     if (contextMenuDocClickHandler) {
       document.removeEventListener('click', contextMenuDocClickHandler, true);
@@ -414,76 +492,106 @@
     const styleEl = document.createElement('style');
     styleEl.id = 'agy-enhancer-styles';
     styleEl.textContent = `
-      /* 右上角生效提示 Toast */
+      /* 右上角生效提示 Toast：优先挂载到原生标题栏 rightClusterInner 首项，兜底动态避让 */
       #agy-enhancer-toast {
-        position: fixed;
-        top: 14px;
-        right: 140px;
-        z-index: 999999;
+        position: relative;
+        flex-shrink: 0;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border-radius: 8px;
+        z-index: 60;
         -webkit-app-region: no-drag !important;
         app-region: no-drag !important;
         pointer-events: auto !important;
-        display: flex;
+        display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 6px 14px;
-        border-radius: 9999px;
-        background: rgba(24, 24, 27, 0.9);
+        justify-content: center;
+        background: transparent;
         color: #f4f4f5;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         font-size: 12px;
         font-weight: 500;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.12);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+        transition: background-color 0.2s ease, opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1);
         cursor: pointer;
         user-select: none;
         opacity: 0;
-        transform: translateY(-8px) scale(0.95);
+      }
+      #agy-enhancer-toast.agy-docked {
+        position: relative;
+        top: auto;
+        right: auto;
+        left: auto;
+        bottom: auto;
+      }
+      #agy-enhancer-toast.agy-fallback-fixed {
+        position: fixed;
+        top: 9px;
+        right: 12px;
+        z-index: 999999;
+        background: rgba(24, 24, 27, 0.78);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.1);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
       }
       #agy-enhancer-toast,
       #agy-enhancer-toast * {
         -webkit-app-region: no-drag !important;
         app-region: no-drag !important;
-        pointer-events: auto !important;
       }
       #agy-enhancer-toast.show {
         opacity: 1;
-        transform: translateY(0) scale(1);
       }
-      #agy-enhancer-toast.collapsed {
-        padding: 6px 9px;
-        opacity: 0.8;
-        background: rgba(24, 24, 27, 0.75);
+      #agy-enhancer-toast:hover {
+        background: rgba(125, 125, 125, 0.18);
       }
-      #agy-enhancer-toast.collapsed:hover {
-        opacity: 1;
-        padding: 6px 14px;
-        background: rgba(24, 24, 27, 0.95);
+      #agy-enhancer-toast.agy-fallback-fixed:hover {
+        background: rgba(24, 24, 27, 0.94);
       }
       #agy-enhancer-toast .dot {
         width: 8px;
         height: 8px;
         border-radius: 50%;
         background: #22c55e;
-        box-shadow: 0 0 10px #22c55e;
+        box-shadow: 0 0 8px rgba(34, 197, 94, 0.85);
         flex-shrink: 0;
+        pointer-events: auto !important;
       }
       #agy-enhancer-toast .toast-text {
+        position: absolute;
+        top: calc(100% + 6px);
+        right: 0;
+        width: max-content;
+        max-width: 260px;
+        padding: 6px 12px;
+        border-radius: 9999px;
+        background: rgba(24, 24, 27, 0.92);
+        color: #f4f4f5;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.3;
         white-space: nowrap;
-        transition: all 0.25s ease;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.12);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        z-index: 999999;
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
+        pointer-events: none !important;
+        transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.2s ease;
       }
       #agy-enhancer-toast.collapsed .toast-text {
-        max-width: 0;
         opacity: 0;
-        margin: 0;
-        overflow: hidden;
+        visibility: hidden;
+        transform: translateY(-4px);
       }
       #agy-enhancer-toast.collapsed:hover .toast-text {
-        max-width: 220px;
         opacity: 1;
-        margin-left: 2px;
+        visibility: visible;
+        transform: translateY(0);
       }
 
       /* 右侧滚动条旁常驻「翻页/页头页脚」按钮组 */
@@ -551,15 +659,19 @@
       /* 亮色模式自动适配 */
       @media (prefers-color-scheme: light) {
         #agy-enhancer-toast {
-          background: rgba(255, 255, 255, 0.95);
           color: #18181b;
-          box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.08);
         }
-        #agy-enhancer-toast.collapsed {
-          background: rgba(255, 255, 255, 0.85);
+        #agy-enhancer-toast.agy-fallback-fixed {
+          background: rgba(255, 255, 255, 0.88);
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.08);
         }
-        #agy-enhancer-toast.collapsed:hover {
+        #agy-enhancer-toast.agy-fallback-fixed:hover {
           background: rgba(255, 255, 255, 0.98);
+        }
+        #agy-enhancer-toast .toast-text {
+          background: rgba(255, 255, 255, 0.96);
+          color: #18181b;
+          box-shadow: 0 4px 18px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.08);
         }
         .agy-nav-btn {
           background: rgba(255, 255, 255, 0.92);
@@ -1214,29 +1326,129 @@
     function createToast() {
       let toast = document.getElementById('agy-enhancer-toast');
       const branchTag = window.__AGY_BRANCH_TAG__ || '';
-      let collapseTimer = null;
+
+      function scheduleToastCollapse(delayMs) {
+        if (toastCollapseTimer) {
+          clearTimeout(toastCollapseTimer);
+          toastCollapseTimer = null;
+        }
+        toastCollapseTimer = addTimeout(() => {
+          toastCollapseTimer = null;
+          toast?.classList.add('collapsed');
+        }, delayMs);
+      }
+
+      function findRightClusterInner() {
+        const toggleAux = document.querySelector('[data-testid="toggle-aux-sidebar"]');
+        if (toggleAux?.parentElement) return toggleAux.parentElement;
+        return null;
+      }
+
+      function findFallbackAnchor() {
+        const toggleAux = document.querySelector('[data-testid="toggle-aux-sidebar"]');
+        if (toggleAux) {
+          const outer = toggleAux.closest('div.absolute.right-0') || toggleAux.parentElement?.parentElement;
+          if (outer) return outer;
+        }
+        return document.querySelector('[data-testid="window-controls-reserve"]') || null;
+      }
+
+      function updateFallbackPosition() {
+        if (!toast || !toast.classList.contains('agy-fallback-fixed')) return;
+        const anchor = findFallbackAnchor();
+        if (anchor) {
+          const rect = anchor.getBoundingClientRect();
+          if (rect.width > 0 || rect.left > 0) {
+            const rightPx = Math.max(8, Math.round(window.innerWidth - rect.left + 8));
+            toast.style.right = `${rightPx}px`;
+            toast.style.top = `${Math.max(4, Math.round(rect.top + (rect.height - 28) / 2))}px`;
+            return;
+          }
+        }
+        toast.style.right = '12px';
+        toast.style.top = '9px';
+      }
+
+      function setupFallbackObserver() {
+        if (toastResizeObserver) {
+          try { toastResizeObserver.disconnect(); } catch (e) {}
+          toastResizeObserver = null;
+        }
+        if (typeof ResizeObserver === 'function') {
+          toastResizeObserver = new ResizeObserver(() => {
+            if (!toast) return;
+            const inner = findRightClusterInner();
+            if (inner && toast.parentElement !== inner) {
+              mountToast();
+              return;
+            }
+            updateFallbackPosition();
+          });
+          const anchor = findFallbackAnchor();
+          if (anchor) toastResizeObserver.observe(anchor);
+          toastResizeObserver.observe(document.documentElement);
+        }
+        if (!toastWindowResizeHandler) {
+          toastWindowResizeHandler = () => updateFallbackPosition();
+          window.addEventListener('resize', toastWindowResizeHandler, { passive: true });
+        }
+      }
+
+      function mountToast() {
+        if (!toast) return;
+        const inner = findRightClusterInner();
+        if (inner) {
+          if (toast.parentElement !== inner || inner.firstElementChild !== toast) {
+            inner.insertBefore(toast, inner.firstChild);
+          }
+          toast.classList.remove('agy-fallback-fixed');
+          toast.classList.add('agy-docked');
+          toast.style.right = '';
+          toast.style.top = '';
+          if (toastResizeObserver) {
+            try { toastResizeObserver.disconnect(); } catch (e) {}
+            toastResizeObserver = null;
+          }
+        } else {
+          if (toast.parentElement !== document.body) {
+            document.body.appendChild(toast);
+          }
+          toast.classList.remove('agy-docked');
+          toast.classList.add('agy-fallback-fixed');
+          updateFallbackPosition();
+          setupFallbackObserver();
+        }
+      }
 
       if (!toast) {
         toast = document.createElement('div');
         toast.id = 'agy-enhancer-toast';
+        toast.setAttribute('data-no-drag', '');
+        toast.setAttribute('role', 'button');
+        toast.setAttribute('aria-label', `Antigravity Enhancer ready${branchTag}`);
         toast.title = `Antigravity Enhancer ready${branchTag}`;
-        toast.innerHTML = `
-          <div class="dot"></div>
-          <span class="toast-text">Antigravity Enhancer active${branchTag}</span>
-        `;
 
-        document.body.appendChild(toast);
+        const dot = document.createElement('div');
+        dot.className = 'dot';
+        const textSpan = document.createElement('span');
+        textSpan.className = 'toast-text';
+        textSpan.textContent = `Antigravity Enhancer active${branchTag}`;
+        toast.appendChild(dot);
+        toast.appendChild(textSpan);
+
+        mountToast();
 
         requestAnimationFrame(() => {
-          setTimeout(() => toast.classList.add('show'), 80);
+          addTimeout(() => toast.classList.add('show'), 80);
         });
 
-        collapseTimer = setTimeout(() => {
-          toast.classList.add('collapsed');
-        }, USER_CONFIG.TOAST_EXPAND_DURATION_MS);
+        scheduleToastCollapse(USER_CONFIG.TOAST_EXPAND_DURATION_MS);
 
         toast.addEventListener('mouseenter', () => {
-          if (collapseTimer) clearTimeout(collapseTimer);
+          if (toastCollapseTimer) {
+            clearTimeout(toastCollapseTimer);
+            toastCollapseTimer = null;
+          }
           toast.classList.remove('collapsed');
         });
 
@@ -1244,14 +1456,16 @@
           toast.classList.add('collapsed');
         });
 
-        toast.addEventListener('click', (e) => {
+        toast.onclick = (e) => {
           e.stopPropagation();
           e.preventDefault();
           openSettingsDashboard();
-        });
+        };
       } else {
-        // 已存在单例 Toast，更新标题并重新绑定点击处理
+        // 已存在单例 Toast，更新标题并重新挂载到正确位置，不重复绑定监听器
         toast.title = `Antigravity Enhancer ready${branchTag}`;
+        toast.setAttribute('aria-label', `Antigravity Enhancer ready${branchTag}`);
+        toast.classList.add('show');
         if (!toast.classList.contains('collapsed')) {
           toast.classList.add('collapsed');
         }
@@ -1260,17 +1474,30 @@
           e.preventDefault();
           openSettingsDashboard();
         };
+        mountToast();
       }
+
+      ensureToastMounted = () => {
+        if (!toast) return;
+        const inner = findRightClusterInner();
+        if (inner) {
+          if (!toast.isConnected || toast.parentElement !== inner) {
+            mountToast();
+          }
+        } else if (!toast.isConnected || !toast.classList.contains('agy-fallback-fixed')) {
+          mountToast();
+        } else {
+          updateFallbackPosition();
+        }
+      };
 
       showNotification = (msg) => {
         const textSpan = toast.querySelector('.toast-text');
         if (textSpan) textSpan.textContent = msg;
+        mountToast();
         toast.classList.remove('collapsed');
         toast.classList.add('show');
-        if (collapseTimer) clearTimeout(collapseTimer);
-        collapseTimer = setTimeout(() => {
-          toast.classList.add('collapsed');
-        }, 3000);
+        scheduleToastCollapse(3000);
       };
     }
 
@@ -3241,8 +3468,8 @@
           tooltip.includes('send') ||
           btn.querySelector('svg path[d*="M120-160v-640l760 320"]')
         ) {
-          const ce = document.querySelector('[contenteditable="true"]') || document.querySelector('textarea');
-          if (ce && (ce.innerText || ce.value || '').trim().length > 0) {
+          const ce = findMainPromptInput();
+          if (ce && (ce.textContent || ce.value || '').trim().length > 0) {
             tryRestoreOnNewPrompt();
             notifyNewPromptSubmitted?.();
           }
@@ -3478,7 +3705,7 @@
                                  }));
             if (isSingleCopy) {
               menu.setAttribute('data-agy-enhanced', 'true');
-              const popper = menu.closest('[data-radix-popper-content-wrapper]') || menu.parentElement || menu;
+              const popper = menu.closest('[data-radix-popper-content-wrapper], [data-base-ui-popup], [data-open]') || menu.parentElement || menu;
               popper.style.setProperty('display', 'none', 'important');
               popper.remove();
               return;
@@ -4108,10 +4335,13 @@
                     continue;
                   }
                   if (node.getAttribute?.('role') === 'menu' ||
+                      node.getAttribute?.('role') === 'menuitem' ||
                       node.hasAttribute?.('data-radix-popper-content-wrapper') ||
+                      node.hasAttribute?.('data-base-ui-popup') ||
+                      node.hasAttribute?.('data-popup-open') ||
+                      node.hasAttribute?.('data-open') ||
                       node.classList?.contains?.('agy-options-dropdown') ||
-                      node.querySelector?.('[role="menu"]') ||
-                      node.querySelector?.('[data-radix-popper-content-wrapper]')) {
+                      node.querySelector?.('[role="menu"], [role="menuitem"], [data-radix-popper-content-wrapper], [data-base-ui-popup], [data-popup-open]')) {
                     hasMenuRelevantNode = true;
                     break;
                   }
@@ -4136,6 +4366,7 @@
       comment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>',
       copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>',
       quote: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v6c0 1.1.9 2 2 2 0 4-1 6-1 8zm14 0c3 0 7-1 7-8V5c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v6c0 1.1.9 2 2 2 0 4-1 6-1 8z"></path></svg>',
+      askQuestion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path><line x1="12" y1="8.5" x2="12" y2="14.5"></line><line x1="9" y1="11.5" x2="15" y2="11.5"></line></svg>',
       explain: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>',
       code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>',
       save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>',
@@ -4273,10 +4504,14 @@
         }
         const row = document.createElement('div');
         row.className = 'agy-context-menu-item' + (item.danger ? ' danger' : '');
-        row.innerHTML = `
-          <div class="agy-context-menu-icon">${MENU_ICONS[item.icon] || ''}</div>
-          <div class="agy-context-menu-label">${item.label}</div>
-        `;
+        const iconEl = document.createElement('div');
+        iconEl.className = 'agy-context-menu-icon';
+        iconEl.innerHTML = MENU_ICONS[item.icon] || '';
+        const labelEl = document.createElement('div');
+        labelEl.className = 'agy-context-menu-label';
+        labelEl.textContent = item.label == null ? '' : String(item.label);
+        row.appendChild(iconEl);
+        row.appendChild(labelEl);
         row.addEventListener('click', (ev) => {
           ev.stopPropagation();
           try {
@@ -4518,21 +4753,15 @@
       function getDirectoryPath(rawPath) {
         if (!rawPath) return '';
         let p = rawPath.trim();
-        const homeDir = 'C:\\Users\\Juste';
+        const homeDir = getFallbackHomeDir();
 
-        if (p.startsWith('MEDIA_DIR:') || p.startsWith('MEDIA_INDEX:')) {
+        if (p.startsWith('MEDIA_DIR:') || p.startsWith('MEDIA_INDEX:') || p.startsWith('MEDIA:')) {
           const convoId = p.split(':')[1];
-          return `${homeDir}\\.gemini\\antigravity\\brain\\${convoId}\\.user_uploaded`;
-        }
-        if (p.startsWith('MEDIA:')) {
-          const parts = p.split(':');
-          const convoId = parts[1];
-          return `${homeDir}\\.gemini\\antigravity\\brain\\${convoId}\\.user_uploaded`;
+          return homeDir ? `${homeDir}\\.gemini\\antigravity\\brain\\${convoId}\\.user_uploaded` : '';
         }
         if (p.startsWith('ARTIFACT:')) {
-          const parts = p.split(':');
-          const convoId = parts[1];
-          return `${homeDir}\\.gemini\\antigravity\\brain\\${convoId}`;
+          const convoId = p.split(':')[1];
+          return homeDir ? `${homeDir}\\.gemini\\antigravity\\brain\\${convoId}` : '';
         }
 
         p = p.replace(/^file:\/\/\/?/i, '').replace(/\//g, '\\');
@@ -4835,7 +5064,7 @@
 
       function appendQuoteToPrompt(text) {
         if (!text) return;
-        const input = document.querySelector('textarea, [contenteditable="true"]');
+        const input = findMainPromptInput();
         if (!input) return;
         const formatted = `> ${text.trim().split('\n').join('\n> ')}\n\n`;
         if (input.tagName === 'TEXTAREA') {
@@ -4852,7 +5081,7 @@
 
       function appendExplainToPrompt(text) {
         if (!text) return;
-        const input = document.querySelector('textarea, [contenteditable="true"]');
+        const input = findMainPromptInput();
         if (!input) return;
         const promptText = `Please explain this code snippet:\n\`\`\`\n${text.trim()}\n\`\`\`\n`;
         if (input.tagName === 'TEXTAREA') {
@@ -4866,18 +5095,79 @@
         input.focus();
       }
 
+      function resolveQuotableRootFromContext(target, selection) {
+        const fromTarget = target?.closest?.('[data-quotable-root="true"]');
+        if (fromTarget) return fromTarget;
+        if (selection && selection.rangeCount > 0) {
+          const candidates = [selection.anchorNode, selection.focusNode];
+          for (const node of candidates) {
+            const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+            const root = el?.closest?.('[data-quotable-root="true"]');
+            if (root) return root;
+          }
+        }
+        return null;
+      }
+
+      function findSideQuestionHandler(quotableRoot) {
+        try {
+          const root = (quotableRoot && quotableRoot.isConnected)
+            ? quotableRoot
+            : resolveQuotableRootFromContext(null, window.getSelection?.());
+          if (!root) return null;
+          const fiberKey = Object.keys(root).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+          if (!fiberKey) return null;
+          let fiber = root[fiberKey];
+          let depth = 0;
+          while (fiber && depth < 30) {
+            const fn = fiber.memoizedProps?.onSideQuestion;
+            if (typeof fn === 'function') return fn;
+            fiber = fiber.return;
+            depth++;
+          }
+        } catch (err) {}
+        return null;
+      }
+
+      function canTriggerSideQuestion(quotableRoot) {
+        if (findSideQuestionHandler(quotableRoot)) return true;
+        return !!document.querySelector('button[data-testid="selection-btw-button"]');
+      }
+
+      function triggerNativeSideQuestion(selectedText, quotableRoot) {
+        // 1. 首选：从 [data-quotable-root="true"] 向上遍历 React Fiber 直调 memoizedProps.onSideQuestion
+        const onSideQuestion = findSideQuestionHandler(quotableRoot);
+        if (onSideQuestion) {
+          try {
+            onSideQuestion(selectedText);
+            return true;
+          } catch (err) {
+            console.warn('[AGY-ContextMenu] onSideQuestion failed:', err);
+          }
+        }
+
+        // 2. 兜底：点击隐藏 DOM 中的 selection-btw-button
+        const btwBtn = document.querySelector('button[data-testid="selection-btw-button"]');
+        if (btwBtn) {
+          btwBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+          btwBtn.click();
+          return true;
+        }
+        return false;
+      }
+
       function triggerNativeQuote(selectedText) {
-        // 1. 尝试寻找原生浮层中的 Quote 按钮 (虽然被样式隐藏，但在 DOM 中依然存在且可点击)
-        let quoteBtn = document.querySelector('[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], [data-testid*="quote" i], button[aria-label*="Quote" i], button[title*="Quote" i]');
+        // 1. 优先精确匹配原生 Quote 按钮 (即使被样式隐藏，仍留在 DOM 中且 React handler 仍绑定)
+        let quoteBtn = document.querySelector('button[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], [data-testid="selection-quote-button"]');
         if (!quoteBtn) {
-          const blockedNodes = document.querySelectorAll('[data-agy-block-quote="true"], .agy-hide-quote-item, .selection-popup, .selection-quote-popup');
+          const blockedNodes = document.querySelectorAll('.selection-popup, .selection-quote-popup, [data-agy-block-quote="true"], .agy-hide-quote-item');
           for (const node of blockedNodes) {
-            const btn = node.matches('button, [role="button"]') ? node : node.querySelector('button, [role="button"]');
+            const btn = node.matches('button, [role="button"]') ? node : node.querySelector('button[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], button, [role="button"]');
             if (btn) {
               const text = (btn.textContent || '').trim();
               const aria = (btn.getAttribute('aria-label') || '').trim();
               const testid = (btn.getAttribute('data-testid') || '').trim();
-              if (/Quote|引用/i.test(text) || /Quote|引用/i.test(aria) || /quote/i.test(testid)) {
+              if (/^(Quote|引用)(\b|\s|$)/i.test(text) || /^(Quote|引用)(\b|\s|$)/i.test(aria) || /selection.*quote/i.test(testid)) {
                 quoteBtn = btn;
                 break;
               }
@@ -4907,28 +5197,29 @@
         targetEl.dispatchEvent(keyEvt);
         document.dispatchEvent(keyEvt);
 
-        // 3. 优雅降级兜底方案：直接以 Markdown 引用格式填入提问框
-        setTimeout(() => {
-          const input = document.querySelector('textarea, [contenteditable="true"]');
-          const currVal = input?.value || input?.innerText || '';
-          if (!currVal.includes(selectedText.slice(0, 15))) {
+        // 3. 优雅降级兜底方案：精确锁定主对话 Lexical/Textarea 输入框并填入 Markdown 引用
+        addTimeout(() => {
+          const input = findMainPromptInput();
+          const currVal = input?.value || input?.textContent || '';
+          const probe = (selectedText || '').trim().slice(0, 15);
+          if (probe && !currVal.includes(probe)) {
             appendQuoteToPrompt(selectedText);
           }
         }, 120);
       }
 
       function triggerNativeComment(selectedText) {
-        // 1. 尝试寻找原生浮层或右侧栏中的 Comment 按钮 (虽然被样式隐藏，但在 DOM 中依然存在且可点击)
-        let commentBtn = document.querySelector('[data-testid="selection-comment-button"], [data-testid*="comment" i], button[aria-label*="Comment" i], button[title*="Comment" i], .comment-button');
+        // 1. 优先精确匹配原生 Comment 按钮
+        let commentBtn = document.querySelector('button[data-testid="selection-comment-button"], [data-testid="selection-comment-button"], [data-testid="html-selection-comment"]');
         if (!commentBtn) {
-          const blockedNodes = document.querySelectorAll('[data-agy-block-quote="true"], .agy-hide-quote-item, .selection-popup, .selection-quote-popup');
+          const blockedNodes = document.querySelectorAll('.selection-popup, .selection-quote-popup, [data-agy-block-quote="true"], .agy-hide-quote-item');
           for (const node of blockedNodes) {
-            const btn = node.matches('button, [role="button"]') ? node : node.querySelector('button, [role="button"]');
+            const btn = node.matches('button, [role="button"]') ? node : node.querySelector('button[data-testid="selection-comment-button"], [data-testid="html-selection-comment"], button, [role="button"]');
             if (btn) {
               const text = (btn.textContent || '').trim();
               const aria = (btn.getAttribute('aria-label') || '').trim();
               const testid = (btn.getAttribute('data-testid') || '').trim();
-              if (/Comment|评论/i.test(text) || /Comment|评论/i.test(aria) || /comment/i.test(testid)) {
+              if (/^(Comment|评论|評論)(\b|\s|$)/i.test(text) || /^(Comment|评论|評論)(\b|\s|$)/i.test(aria) || /selection.*comment/i.test(testid)) {
                 commentBtn = btn;
                 break;
               }
@@ -4959,11 +5250,12 @@
         targetEl.dispatchEvent(keyEvt);
         document.dispatchEvent(keyEvt);
 
-        // 3. 优雅降级兜底：若系统未响应，将选中文本引用填入提问框
-        setTimeout(() => {
-          const input = document.querySelector('textarea, [contenteditable="true"]');
-          const currVal = input?.value || input?.innerText || '';
-          if (!currVal.includes(selectedText.slice(0, 15))) {
+        // 3. 优雅降级兜底：若系统未响应，将选中文本引用填入主对话输入框
+        addTimeout(() => {
+          const input = findMainPromptInput();
+          const currVal = input?.value || input?.textContent || '';
+          const probe = (selectedText || '').trim().slice(0, 15);
+          if (probe && !currVal.includes(probe)) {
             appendQuoteToPrompt(selectedText);
           }
         }, 120);
@@ -5958,13 +6250,13 @@
           const imgDiskPath = resolveImageDiskPath(imgEl);
           const items = [];
 
-          // 仅当图片在本地磁盘上存在（已落盘/已上传/本地文件）时才提供“打开”、“打开所在目录”与“复制路径”
+          // 仅当图片在本地磁盘上存在（已落盘/已上传/本地文件）时才提供“打开”、“打开所在目录”与“复制文件夹路径”
           if (imgDiskPath) {
             items.push({ label: 'Open', icon: 'open', action: () => openPath(imgDiskPath) });
             items.push({ label: 'Reveal in Explorer', icon: 'folder', action: () => revealPath(imgDiskPath) });
-            items.push({ label: 'Copy Path', icon: 'copy', action: () => {
+            items.push({ label: agyT('copyFolderPath'), icon: 'copy', action: () => {
               copyText(getDirectoryPath(imgDiskPath));
-              showNotification?.('已复制所在目录');
+              showNotification?.(agyT('copiedFolderPath'));
             }});
           }
 
@@ -5985,7 +6277,7 @@
             { label: 'Open Link in Browser', icon: 'external', action: () => openExternalUrl(linkUrl) },
             { label: 'Copy Link Address', icon: 'link', action: () => {
               copyText(linkUrl);
-              showNotification?.('已复制链接地址');
+              showNotification?.(agyT('copiedLinkAddress'));
             }}
           ];
           const aiTurn = resolveAiResponseTurn(target);
@@ -6005,9 +6297,9 @@
           const items = [
             { label: 'Open', icon: 'open', action: () => openPath(localPath) },
             { label: 'Reveal in Explorer', icon: 'folder', action: () => revealPath(localPath) },
-            { label: 'Copy Path', icon: 'copy', action: () => {
+            { label: agyT('copyFolderPath'), icon: 'copy', action: () => {
               copyText(getDirectoryPath(localPath));
-              showNotification?.('已复制所在目录');
+              showNotification?.(agyT('copiedFolderPath'));
             }}
           ];
           if (isImg) {
@@ -6030,9 +6322,9 @@
           const items = [
             { label: 'Open', icon: 'open', action: () => openPath(fileEntity.filePath) },
             { label: 'Reveal in Explorer', icon: 'folder', action: () => revealPath(fileEntity.filePath) },
-            { label: 'Copy Path', icon: 'copy', action: () => {
+            { label: agyT('copyFolderPath'), icon: 'copy', action: () => {
               copyText(getDirectoryPath(fileEntity.filePath));
-              showNotification?.('已复制所在目录');
+              showNotification?.(agyT('copiedFolderPath'));
             }}
           ];
           if (isImg) {
@@ -6050,14 +6342,18 @@
         if (selectedText) {
           e.preventDefault();
           e.stopPropagation();
+          // 缓存选区所在 [data-quotable-root="true"]，防止点击菜单导致选区与焦点变化
+          const cachedQuotableRoot = resolveQuotableRootFromContext(target, selection);
+          const allowSideQuestion = canTriggerSideQuestion(cachedQuotableRoot);
           const capturedMarkdown = extractSelectedMarkdown(selection, target, selectedText);
           let items = [];
           if (inSidebar) {
-            // 右侧栏选中文本: Comment, Copy, Quote, Search, Export as Markdown, Explain
+            // 右侧栏选中文本: Comment, Copy, Quote, Ask Question(按需), Search, Export as Markdown, Explain
             items = [
               { label: 'Comment', icon: 'comment', action: () => triggerNativeComment(selectedText) },
               { label: 'Copy', icon: 'copy', action: () => copyText(selectedText) },
               { label: 'Quote', icon: 'quote', action: () => triggerNativeQuote(selectedText) },
+              ...(allowSideQuestion ? [{ label: agyT('askQuestion'), icon: 'askQuestion', action: () => triggerNativeSideQuestion(selectedText, cachedQuotableRoot) }] : []),
               {
                 label: 'Search', icon: 'search', action: () => {
                   window.open('https://www.google.com/search?q=' + encodeURIComponent(selectedText), '_blank');
@@ -6074,20 +6370,25 @@
             if (selPath) {
               items.push({ label: 'Open', icon: 'open', action: () => openPath(selPath) });
               items.push({ label: 'Reveal in Explorer', icon: 'folder', action: () => revealPath(selPath) });
-              items.push({ label: 'Copy Path', icon: 'copy', action: () => {
+              items.push({ label: agyT('copyFolderPath'), icon: 'copy', action: () => {
                 copyText(getDirectoryPath(selPath));
-                showNotification?.('已复制所在目录');
+                showNotification?.(agyT('copiedFolderPath'));
               }});
             } else if (selUrl) {
               items.push({ label: 'Open Link in Browser', icon: 'external', action: () => openExternalUrl(selUrl) });
               items.push({ label: 'Copy Link Address', icon: 'link', action: () => {
                 copyText(selUrl);
-                showNotification?.('已复制链接地址');
+                showNotification?.(agyT('copiedLinkAddress'));
               }});
             }
             items.push(
               { label: 'Copy', icon: 'copy', action: () => copyText(selectedText) },
-              { label: 'Quote', icon: 'quote', action: () => triggerNativeQuote(selectedText) },
+              { label: 'Quote', icon: 'quote', action: () => triggerNativeQuote(selectedText) }
+            );
+            if (allowSideQuestion) {
+              items.push({ label: agyT('askQuestion'), icon: 'askQuestion', action: () => triggerNativeSideQuestion(selectedText, cachedQuotableRoot) });
+            }
+            items.push(
               {
                 label: 'Search', icon: 'search', action: () => {
                   window.open('https://www.google.com/search?q=' + encodeURIComponent(selectedText), '_blank');
@@ -6108,11 +6409,13 @@
                     cloned.setEndAfter(lastChild);
                     const frag = cloned.cloneContents();
                     if (frag) {
-                      // 移除可能混入的代码审查栏、工具条与 diff 状态
+                      // 移除可能混入的代码审查栏、工具条与 diff 状态（仅限指定 testid 或短小叶子节点，避免误删外层 wrapper div）
                       frag.querySelectorAll?.('[data-testid*="review"], [data-testid*="diff"], [data-testid="cascade-system-message-toolbar"]')?.forEach(el => el.remove());
                       frag.querySelectorAll?.('*')?.forEach(el => {
-                        const txt = el.innerText || '';
-                        if (/\d+\s*files?\s*changed/i.test(txt) && /review/i.test(txt)) el.remove();
+                        const txt = el.textContent || '';
+                        if (txt.length > 0 && txt.length < 120 && el.children.length <= 2 && /\d+\s*files?\s*changed/i.test(txt) && /review/i.test(txt)) {
+                          el.remove();
+                        }
                       });
                       capturedTailMarkdown = htmlToMarkdown(frag).replace(/\n{3,}/g, '\n\n').trim();
                     }
@@ -6147,9 +6450,9 @@
             if (activePath) {
               items.push({ label: 'Open', icon: 'open', action: () => openPath(activePath) });
               items.push({ label: 'Reveal in Explorer', icon: 'folder', action: () => revealPath(activePath) });
-              items.push({ label: 'Copy Path', icon: 'copy', action: () => {
+              items.push({ label: agyT('copyFolderPath'), icon: 'copy', action: () => {
                 copyText(getDirectoryPath(activePath));
-                showNotification?.('已复制所在目录');
+                showNotification?.(agyT('copiedFolderPath'));
               }});
             }
           }
@@ -6179,9 +6482,9 @@
             const items = [
               { label: 'Open', icon: 'open', action: () => openPath(activePath) },
               { label: 'Reveal in Explorer', icon: 'folder', action: () => revealPath(activePath) },
-              { label: 'Copy Path', icon: 'copy', action: () => {
+              { label: agyT('copyFolderPath'), icon: 'copy', action: () => {
                 copyText(getDirectoryPath(activePath));
-                showNotification?.('已复制所在目录');
+                showNotification?.(agyT('copiedFolderPath'));
               }}
             ];
             if (isImg) {
@@ -6223,9 +6526,19 @@
 
       document.addEventListener('contextmenu', contextMenuHandler, true);
 
-      // 初始化激活系统原生分叉特性并挂载定时巡检
-      enableSystemForkingFeature();
-      addInterval(enableSystemForkingFeature, 3000);
+      // 初始化激活系统原生分叉特性；成功后立即停止轮询，避免永久遍历 React Fiber
+      if (!enableSystemForkingFeature()) {
+        if (forkFeatureTimer) {
+          clearInterval(forkFeatureTimer);
+          forkFeatureTimer = null;
+        }
+        forkFeatureTimer = addInterval(() => {
+          if (enableSystemForkingFeature() && forkFeatureTimer) {
+            clearInterval(forkFeatureTimer);
+            forkFeatureTimer = null;
+          }
+        }, 3000);
+      }
     }
 
     // ==================== 9. 对话滚动位置记忆与恢复 (Scroll Position Persistence) ====================
@@ -6336,23 +6649,22 @@
 
       let activeRestoringConvoId = null;
       let activeRestoringTarget = null;
-      let restorationObserver = null;
       let observedContainer = null;
       let restorationTimeoutId = null;
 
       function ensureObserver(container) {
         if (!container || observedContainer === container) return;
-        if (restorationObserver) {
-          try { restorationObserver.disconnect(); } catch (e) {}
-          restorationObserver = null;
+        if (activeRestorationObserver) {
+          try { activeRestorationObserver.disconnect(); } catch (e) {}
+          activeRestorationObserver = null;
         }
         try {
-          restorationObserver = new MutationObserver(() => {
+          activeRestorationObserver = new MutationObserver(() => {
             if (activeRestoringConvoId) {
               applyRestoration();
             }
           });
-          restorationObserver.observe(container, { childList: true, subtree: true });
+          activeRestorationObserver.observe(container, { childList: true, subtree: true });
           observedContainer = container;
         } catch (e) {}
       }
@@ -6362,9 +6674,9 @@
           activeRestoringConvoId = null;
           activeRestoringTarget = null;
           observedContainer = null;
-          if (restorationObserver) {
-            try { restorationObserver.disconnect(); } catch (e) {}
-            restorationObserver = null;
+          if (activeRestorationObserver) {
+            try { activeRestorationObserver.disconnect(); } catch (e) {}
+            activeRestorationObserver = null;
           }
           if (restorationTimeoutId) {
             clearTimeout(restorationTimeoutId);
@@ -7241,12 +7553,19 @@
         styleEl = document.createElement('style');
         styleEl.id = styleId;
         styleEl.textContent = `
-          /* 核心选择器：彻底隐藏官方主聊天区与右侧栏选中文本时弹出的 Quote 和 Comment 浮窗 */
+          /* 核心选择器：彻底隐藏官方主聊天区、右侧栏、HTML预览及 WebView 元素拾取浮条 */
           .selection-popup,
           .selection-quote-popup,
+          button[data-testid="selection-quote-button"],
           [data-testid="selection-quote-button"],
           [data-testid="selection-popup-quote-button"],
+          button[data-testid="selection-comment-button"],
           [data-testid="selection-comment-button"],
+          button[data-testid="selection-btw-button"],
+          [data-testid="selection-btw-button"],
+          [data-testid="html-selection-add-to-chat"],
+          [data-testid="html-selection-comment"],
+          [data-testid="webview-picked-element-actions"],
           [data-agy-block-quote="true"] {
             display: none !important;
             opacity: 0 !important;
@@ -7262,6 +7581,47 @@
         document.head.appendChild(styleEl);
       }
 
+      const EXACT_POPUP_SELECTOR = [
+        '.selection-popup',
+        '.selection-quote-popup',
+        'button[data-testid="selection-quote-button"]',
+        '[data-testid="selection-quote-button"]',
+        '[data-testid="selection-popup-quote-button"]',
+        'button[data-testid="selection-comment-button"]',
+        '[data-testid="selection-comment-button"]',
+        'button[data-testid="selection-btw-button"]',
+        '[data-testid="selection-btw-button"]',
+        '[data-testid="html-selection-add-to-chat"]',
+        '[data-testid="html-selection-comment"]',
+        '[data-testid="webview-picked-element-actions"]'
+      ].join(', ');
+
+      const FLOATING_CONTAINER_SELECTOR = '.selection-popup, .selection-quote-popup, [data-radix-popper-content-wrapper], [data-base-ui-popup], [data-testid="webview-picked-element-actions"]';
+
+      function hasNonEmptySelection() {
+        try {
+          const sel = window.getSelection?.();
+          return !!(sel && sel.toString().trim().length > 0);
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function isInFloatingPopup(el) {
+        if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+        if (el.closest?.(FLOATING_CONTAINER_SELECTOR)) return true;
+        let curr = el;
+        for (let i = 0; i < 4; i++) {
+          if (!curr || curr === document.body || curr === document.documentElement) break;
+          try {
+            const pos = window.getComputedStyle(curr).position;
+            if (pos === 'fixed' || pos === 'absolute') return true;
+          } catch (e) {}
+          curr = curr.parentElement;
+        }
+        return false;
+      }
+
       // 严格排除真实输入控件与文本内容行，绝不破坏代码输入与文字编辑（注意：严禁包含 monaco-workbench 或 monaco-editor，否则整个客户端或右侧栏都将被误忽略）
       function isIgnoredContainer(el) {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return true;
@@ -7273,7 +7633,7 @@
         return false;
       }
 
-      // 准确判断是否为 Quote 或 Comment 浮窗容器、按钮或气泡
+      // 准确判断是否为 Quote、Side Question 或 Comment 浮窗容器、按钮或气泡
       function isBlockedPopupTarget(el) {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
         if (isIgnoredContainer(el)) return false;
@@ -7283,23 +7643,34 @@
           return true;
         }
 
-        // 2. 匹配官方 testid
+        // 2. 精确匹配官方 testid
         const testid = (el.getAttribute?.('data-testid') || '').trim();
-        if (testid === 'selection-quote-button' || testid === 'selection-popup-quote-button' || testid === 'selection-comment-button' || /selection.*(quote|comment)/i.test(testid)) {
+        if (testid === 'selection-quote-button' ||
+            testid === 'selection-popup-quote-button' ||
+            testid === 'selection-comment-button' ||
+            testid === 'selection-btw-button' ||
+            testid === 'html-selection-add-to-chat' ||
+            testid === 'html-selection-comment' ||
+            testid === 'webview-picked-element-actions' ||
+            testid === 'webview-picked-element-comment' ||
+            /^selection.*(quote|comment|btw)/i.test(testid)) {
           return true;
         }
 
-        // 3. 匹配 aria-label 或 title 属性
+        // 3. 文本/标签兜底：仅在存在非空选区且处于悬浮气泡容器/fixed/absolute 定位时匹配，避免误隐藏正常 UI 按钮
+        if (!hasNonEmptySelection() || !isInFloatingPopup(el)) return false;
+        if (!el.matches?.('button, [role="button"], [role="tooltip"]')) return false;
+
         const ariaLabel = (el.getAttribute?.('aria-label') || '').trim();
         const title = (el.getAttribute?.('title') || '').trim();
-        if (/^(Quote|引用)(\b|\s|$)/i.test(ariaLabel) || /^(Quote|引用)(\b|\s|$)/i.test(title)) return true;
-        if (/^(Comment|评论)(\b|\s|$)/i.test(ariaLabel) || /^(Comment|评论)(\b|\s|$)/i.test(title)) return true;
+        if (/^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(\b|\s|$)/i.test(ariaLabel) ||
+            /^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(\b|\s|$)/i.test(title)) {
+          return true;
+        }
 
-        // 4. 匹配纯文本短词（兼容包含快捷键文本，长度 <= 30）
         const text = (el.textContent || '').trim().replace(/\s+/g, ' ');
         if (text.length > 0 && text.length <= 30) {
-          if (/^(Quote|引用)(\b|\s|$)/i.test(text)) return true;
-          if (/^(Comment|评论)(\b|\s|$)/i.test(text)) return true;
+          if (/^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(\b|\s|$)/i.test(text)) return true;
         }
 
         return false;
@@ -7307,11 +7678,13 @@
 
       function handleBlockedElement(el) {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
-        if (el.closest?.('.agy-page-nav-group, #agy-archive-panel, #agy-enhancer-toast, #agy-universal-context-menu')) return;
+        if (el.closest?.('#agy-page-nav-group, #agy-archive-panel, #agy-enhancer-toast, #agy-universal-context-menu')) return;
         if (el.hasAttribute('data-agy-block-quote') || el.classList.contains('agy-hide-quote-item')) return;
 
         // 如果本身就是浮窗容器
-        if (el.classList?.contains('selection-popup') || el.classList?.contains('selection-quote-popup')) {
+        if (el.classList?.contains('selection-popup') ||
+            el.classList?.contains('selection-quote-popup') ||
+            el.getAttribute?.('data-testid') === 'webview-picked-element-actions') {
           el.setAttribute('data-agy-block-quote', 'true');
           return;
         }
@@ -7326,8 +7699,10 @@
           const role = curr.getAttribute?.('role');
           if (curr.classList?.contains('selection-popup') ||
               curr.classList?.contains('selection-quote-popup') ||
-              role === 'tooltip' || role === 'toolbar' || role === 'menu' ||
-              curr.hasAttribute?.('data-radix-popper-content-wrapper')) {
+              curr.getAttribute?.('data-testid') === 'webview-picked-element-actions' ||
+              role === 'tooltip' ||
+              curr.hasAttribute?.('data-radix-popper-content-wrapper') ||
+              curr.hasAttribute?.('data-base-ui-popup')) {
             container = curr;
             break;
           }
@@ -7352,7 +7727,7 @@
           return;
         }
 
-        const candidates = node.querySelectorAll?.('.selection-popup, .selection-quote-popup, button, [role="button"], [role="tooltip"], [data-radix-popper-content-wrapper]');
+        const candidates = node.querySelectorAll?.(`${EXACT_POPUP_SELECTOR}, [data-radix-popper-content-wrapper] button, [data-base-ui-popup] button, [role="tooltip"]`);
         if (candidates && candidates.length > 0) {
           for (const cand of candidates) {
             if (isBlockedPopupTarget(cand)) {
@@ -7363,7 +7738,7 @@
       }
 
       function scanAndBlockAllCandidates() {
-        const candidates = document.querySelectorAll?.('.selection-popup, .selection-quote-popup, [data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], [data-testid="selection-comment-button"], button, [role="button"], [role="tooltip"], [data-radix-popper-content-wrapper]');
+        const candidates = document.querySelectorAll?.(`${EXACT_POPUP_SELECTOR}, [data-radix-popper-content-wrapper] button, [data-base-ui-popup] button, [role="tooltip"]`);
         if (candidates && candidates.length > 0) {
           for (const cand of candidates) {
             if (isBlockedPopupTarget(cand)) {
@@ -7376,11 +7751,17 @@
       // 1. 初始化时全量扫描一次，立即隐藏常驻单例
       scanAndBlockAllCandidates();
 
-      // 2. 注册划词松手与选区变动主动扫描兜底（彻底攻克单例复用与选区时序竞争）
-      quoteSelectionHandler = () => {
-        setTimeout(() => {
-          scanAndBlockAllCandidates();
-        }, 16);
+      // 2. 注册划词松手与选区变动主动扫描兜底（防抖合并并纳入 cleanup，避免划词高频扫 DOM）
+      quoteSelectionHandler = (ev) => {
+        if (quoteScanTimer) {
+          clearTimeout(quoteScanTimer);
+          quoteScanTimer = null;
+        }
+        const delay = ev?.type === 'selectionchange' ? 80 : 16;
+        quoteScanTimer = addTimeout(() => {
+          quoteScanTimer = null;
+          requestAnimationFrame(() => scanAndBlockAllCandidates());
+        }, delay);
       };
       document.addEventListener('pointerup', quoteSelectionHandler, { capture: true, passive: true });
       document.addEventListener('mouseup', quoteSelectionHandler, { capture: true, passive: true });
@@ -7666,9 +8047,9 @@
 
         // 2.1 优先从顶部工程选择器按钮嗅探（在新建会话或切换工程后，页面上方有如 📁 SonixType ˅ 按钮）
         if (projects.length > 0) {
-          const topCandidates = Array.from(document.querySelectorAll('button, div[role="button"], [data-radix-collection-item]'));
+          const topCandidates = Array.from(document.querySelectorAll('button, div[role="button"], [role="menuitem"], [role="option"], [data-radix-collection-item]'));
           for (const btn of topCandidates) {
-            const txt = (btn.innerText || '').trim();
+            const txt = (btn.textContent || '').trim();
             if (!txt) continue;
             const matchProj = projects.find(p => p.project?.name && p.project.name === txt);
             if (matchProj?.project) {
@@ -7932,7 +8313,8 @@
                 cleanPath = decodeURIComponent(folderUri.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\');
                 cleanPath = cleanPath.replace(/^[\\\/]+([a-zA-Z]:)/, '$1');
               } else if (projectName && branchName) {
-                cleanPath = `C:\\Users\\Juste\\.gemini\\antigravity\\worktrees\\${projectName}\\${branchName}`;
+                const homeDir = getFallbackHomeDir();
+                cleanPath = homeDir ? `${homeDir}\\.gemini\\antigravity\\worktrees\\${projectName}\\${branchName}` : '';
               }
               if (cleanPath) {
                 copyText(cleanPath);
@@ -7983,14 +8365,17 @@
         const marked = target.closest('[data-agy-worktree-item="true"], [data-agy-branch-item="true"], [data-testid="branch-option"]');
         if (marked) return marked;
 
-        // 6.2 检查是否在 Previous Worktrees / Search past worktrees / Workspaces 等弹窗列表中
-        const popover = target.closest('[data-radix-popper-content-wrapper], [role="menu"], [data-radix-menu-content], [role="listbox"], [role="dialog"], [cmdk-root], div.w-80');
+        // 6.2 检查是否在 Previous Worktrees / Search past worktrees / Workspaces 等弹窗列表中（兼容 Base UI 与旧 Radix）
+        const WORKTREE_POPOVER_SELECTOR = '[data-radix-popper-content-wrapper], [data-radix-menu-content], [data-base-ui-popup], [data-popup-open], [data-open], [role="menu"], [role="listbox"], [role="dialog"], [cmdk-root], div.w-80';
+        const popover = target.closest(WORKTREE_POPOVER_SELECTOR);
         if (popover) {
           const item = target.closest('[cmdk-item], button, [role="option"], [role="menuitem"], div.cursor-pointer, .flex.flex-col');
           if (item && popover.contains(item)) {
+            const popoverText = popover.textContent || '';
+            const itemText = item.textContent || '';
             const isWorktreePopover = !!popover.querySelector('[data-agy-worktree-item], [data-agy-branch-item], input[placeholder*="worktree"], input[placeholder*="Search past"]') ||
-              /Previous Worktrees|Past Worktrees|Workspaces|Select branch|Branches|Search past worktrees/i.test(popover.innerText || '');
-            if (isWorktreePopover && !item.classList.contains('border-t') && !/No previous worktrees|Loading|No environments|Create new branch/i.test(item.innerText || '')) {
+              /Previous Worktrees|Past Worktrees|Workspaces|Select branch|Branches|Search past worktrees/i.test(popoverText);
+            if (isWorktreePopover && !item.classList.contains('border-t') && !/No previous worktrees|Loading|No environments|Create new branch/i.test(itemText)) {
               return item;
             }
           }
@@ -8005,10 +8390,10 @@
 
       // 7. DOM 扫描与悬停垃圾桶图标注入
       function scanAndEnhanceWorktreeDropdowns() {
-        const popovers = Array.from(document.querySelectorAll('[data-radix-popper-content-wrapper], [role="menu"], [data-radix-menu-content], [role="listbox"], [role="dialog"], [cmdk-root], div.w-80'));
+        const popovers = Array.from(document.querySelectorAll('[data-radix-popper-content-wrapper], [data-radix-menu-content], [data-base-ui-popup], [data-popup-open], [data-open], [role="menu"], [role="listbox"], [role="dialog"], [cmdk-root], div.w-80'));
         
         for (const popover of popovers) {
-          const popoverText = popover.innerText || '';
+          const popoverText = popover.textContent || '';
           const hasSearchInput = !!popover.querySelector('input[placeholder*="Search past worktrees"], input[placeholder*="worktree"], [cmdk-input]');
           const isWorktreeContainer = hasSearchInput || /Previous Worktrees|Past Worktrees|Workspaces|Select branch|Branches|Search past worktrees/i.test(popoverText);
 
@@ -8016,7 +8401,7 @@
 
           // 7.1 位置 1：经典 Previous Worktrees / Workspaces 列表项
           const headers = Array.from(popover.querySelectorAll('*')).filter(el => {
-            const t = (el.innerText || '').trim();
+            const t = (el.textContent || '').trim();
             return (t === 'Previous Worktrees' || t === 'Past Worktrees' || t === 'Workspaces') && el.children.length === 0;
           });
 
@@ -8029,7 +8414,8 @@
 
             const worktreeItems = siblings.slice(headerIdx + 1);
             for (const item of worktreeItems) {
-              if (item.classList.contains('border-t') || item.innerText?.includes('No previous worktrees') || item.innerText?.includes('Loading worktrees') || item.innerText?.includes('No environments')) {
+              const itemText = item.textContent || '';
+              if (item.classList.contains('border-t') || itemText.includes('No previous worktrees') || itemText.includes('Loading worktrees') || itemText.includes('No environments')) {
                 continue;
               }
 
@@ -8072,14 +8458,14 @@
             }
           }
 
-          // 7.2 位置 2：新版带 "Search past worktrees..." 的搜索弹窗/命令面板列表项 ([cmdk-item], [role="option"])
-          if (hasSearchInput || popover.querySelector('[cmdk-item], [cmdk-list]')) {
-            const cmdkItems = Array.from(popover.querySelectorAll('[cmdk-item], [role="option"], [data-radix-collection-item], button.w-full, div.cursor-pointer'));
+          // 7.2 位置 2：新版带 "Search past worktrees..." 的搜索弹窗/命令面板列表项（兼容 Base UI 与旧 cmdk/Radix）
+          if (hasSearchInput || popover.querySelector('[cmdk-item], [cmdk-list], [role="option"], [role="menuitem"]')) {
+            const cmdkItems = Array.from(popover.querySelectorAll('[cmdk-item], [role="option"], [role="menuitem"], [data-radix-collection-item], button.w-full, div.cursor-pointer'));
             for (const item of cmdkItems) {
               if (item.classList.contains('agy-wt-hover-trash') || item.closest('.agy-wt-hover-trash')) continue;
               if (item.tagName === 'INPUT' || item.querySelector('input')) continue;
 
-              const itemText = (item.innerText || '').trim();
+              const itemText = (item.textContent || '').trim();
               if (/Create new branch|No previous worktrees|Loading|No environments|Search past worktrees/i.test(itemText)) {
                 continue;
               }
@@ -8161,41 +8547,35 @@
         }
       }
 
-      // 8. 绑定全局右键委托 (兜底独立监听器)
-      if (worktreeContextMenuHandler) {
-        document.removeEventListener('contextmenu', worktreeContextMenuHandler, true);
-      }
-      worktreeContextMenuHandler = (e) => {
-        if (e.shiftKey || USER_CONFIG.ENABLE_CONTEXT_MENU === false || USER_CONFIG.ENABLE_WORKTREE_MANAGEMENT === false) return;
-        const item = resolveWorktreeOrBranchTarget(e.target);
-        if (item) {
-          e.preventDefault();
-          e.stopPropagation();
-          e.stopImmediatePropagation?.();
-          dismissUniversalContextMenu();
-          const info = extractWorktreeInfo(item);
-          if (info) {
-            renderWorktreeContextMenu(e, info, item);
-          }
-        }
-      };
+      // 8. 工作树右键菜单已统一收敛至主 contextMenuHandler（移除重复监听）
 
-      document.addEventListener('contextmenu', worktreeContextMenuHandler, true);
-
-      // 9. 绑定 MutationObserver 监听动态弹出层
+      // 9. 绑定 MutationObserver 监听动态弹出层（addedNodes 过滤 + rAF 节流）
       if (worktreeObserver) {
         worktreeObserver.disconnect();
       }
+      const WT_NODE_SELECTOR = '[data-radix-popper-content-wrapper], [data-radix-menu-content], [data-base-ui-popup], [data-popup-open], [data-open], [role="menu"], [role="menuitem"], [role="listbox"], [role="dialog"], [cmdk-root], [data-testid="branch-option"], div.w-80';
       worktreeObserver = new MutationObserver((mutations) => {
         let shouldScan = false;
-        for (const m of mutations) {
-          if (m.addedNodes.length > 0) {
-            shouldScan = true;
-            break;
+        for (let i = 0; i < mutations.length; i++) {
+          const addedNodes = mutations[i].addedNodes;
+          for (let j = 0; j < addedNodes.length; j++) {
+            const node = addedNodes[j];
+            if (node.nodeType !== Node.ELEMENT_NODE) continue;
+            if (node.parentElement !== document.body && node.closest?.('.scrollbar-hide.md-table-bleed, .overflow-y-auto.md-table-bleed, .monaco-editor, .relative.flex.flex-col.gap-y-3')) {
+              continue;
+            }
+            if (node.matches?.(WT_NODE_SELECTOR) || node.querySelector?.(WT_NODE_SELECTOR)) {
+              shouldScan = true;
+              break;
+            }
           }
+          if (shouldScan) break;
         }
-        if (shouldScan) {
-          scanAndEnhanceWorktreeDropdowns();
+        if (shouldScan && !worktreeScanRafId) {
+          worktreeScanRafId = requestAnimationFrame(() => {
+            worktreeScanRafId = null;
+            scanAndEnhanceWorktreeDropdowns();
+          });
         }
       });
 
@@ -10304,7 +10684,7 @@
       // 极速拦截侧边栏会话切换与新建对话点击（0ms 瞬间清空隐藏，消除 1-2 秒延迟）
       pinClickSwitchHandler = (e) => {
         const convoRow = e.target.closest('[data-testid="conversation-row-sidebar"]');
-        const newChatBtn = e.target.closest('[data-testid="create-new-chat-button"], button[aria-label*="New chat" i], button[aria-label*="New" i], a[href="/"], a[href="/c/new"]');
+        const newChatBtn = e.target.closest('[data-testid="new-conversation-button"], [data-testid="create-new-chat-button"], button[aria-label*="New chat" i], button[aria-label*="New" i], a[href="/"], a[href="/c/new"]');
         if (convoRow || newChatBtn) {
           const nextId = convoRow ? convoRow.getAttribute('data-cascade-id') : null;
           handlePinConvoSwitch(nextId);
@@ -10342,6 +10722,11 @@
       heartbeatTickCount++;
 
       // 2. 模块独立调度（完全由用户配置开关独立控制，便于随时动态启闭与解耦）
+      // 模块 0：状态指示器保活（若外壳重渲染导致 rightClusterInner 替换则自动重新挂载）
+      if (USER_CONFIG.ENABLE_STATUS_INDICATOR !== false && ensureToastMounted) {
+        ensureToastMounted();
+      }
+
       // 模块 1：会话滚动位置切换与恢复兜底（每 1000ms）
       if (USER_CONFIG.ENABLE_SCROLL_POSITION_PERSISTENCE && onHeartbeatScrollPersistence) {
         onHeartbeatScrollPersistence();

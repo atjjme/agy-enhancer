@@ -4,10 +4,25 @@ const path = require('path');
 const corePath = path.join(__dirname, '../src/agy-enhancer.js');
 const targetPath = path.join(__dirname, 'agy-enhancer.user.js');
 
+function getUserscriptVersion() {
+  try {
+    const versionPath = path.join(__dirname, '../version.json');
+    if (fs.existsSync(versionPath)) {
+      const parsed = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+      if (parsed && parsed.version) {
+        return String(parsed.version).trim().replace(/^v/i, '');
+      }
+    }
+  } catch (e) {}
+  return '1.6.0';
+}
+
+const appVersion = getUserscriptVersion();
+
 const header = `// ==UserScript==
 // @name         Antigravity Enhancer (agy-enhancer)
 // @namespace    https://antigravity.google/
-// @version      1.0.0
+// @version      ${appVersion}
 // @description  Optimize scrolling experience for Antigravity: turn-based navigation, scroll memory, and unread tracking.
 // @match        https://127.0.0.1:*/*
 // @match        http://127.0.0.1:*/*

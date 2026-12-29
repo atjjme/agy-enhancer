@@ -1520,7 +1520,7 @@
                 <span class="item-title" style="font-size: 13px;" data-i18n="sw_block_quote_title">屏蔽选中文本时的 Quote 浮窗气泡</span>
                 <span class="item-tag block-native" data-i18n="tag_block_native">屏蔽原生功能</span>
               </div>
-              <div class="item-desc" style="font-size: 12px;" data-i18n="sw_block_quote_desc">划词选择文字时不再弹出官方 Quote (Ctrl+L) 气泡，彻底消除文本选择时的卡顿感（从属于右键菜单开关）。</div>
+              <div class="item-desc" style="font-size: 12px;" data-i18n="sw_block_quote_desc">划词选择文字时不再弹出官方 Quote (Ctrl+L) 气泡，彻底消除文本选择时的卡顿感；隐藏后仍可通过选中文本右键菜单使用「问问题 / Quote」（从属于右键菜单开关）。</div>
             </div>
             <label class="switch-ui mini-switch">
               <input type="checkbox" id="ENABLE_BLOCK_QUOTE_POPUP">
@@ -1776,7 +1776,7 @@
         sw_context_menu_title: '全局右键功能增强',
         sw_context_menu_desc: '接管侧边栏项目/会话、聊天内容、代码块与图片的右键操作。关闭后彻底不拦截原生右键。',
         sw_block_quote_title: '屏蔽选中文本时的 Quote 浮窗气泡',
-        sw_block_quote_desc: '划词选择文字时不再弹出官方 Quote (Ctrl+L) 气泡，彻底消除文本选择时的卡顿感（从属于右键菜单开关）。',
+        sw_block_quote_desc: '划词选择文字时不再弹出官方 Quote (Ctrl+L) 气泡，彻底消除文本选择时的卡顿感；隐藏后仍可通过选中文本右键菜单使用「问问题 / Quote」（从属于右键菜单开关）。',
         sw_block_file_explorer_title: '屏蔽项目右键菜单 Show in File Explorer',
         sw_block_file_explorer_desc: '屏蔽官方原生重复的 Show in File Explorer 菜单项，统一使用增强器提供的 Open Project Folder 快捷打开。',
         sw_block_sidebar_copy_title: '屏蔽左侧栏右键原生 Copy 菜单项',
@@ -1893,7 +1893,7 @@
         sw_context_menu_title: '全域右鍵功能增強',
         sw_context_menu_desc: '接管側邊欄、對話與程式碼塊右鍵操作。',
         sw_block_quote_title: '屏蔽選取文字時的 Quote 浮窗氣泡',
-        sw_block_quote_desc: '劃詞選字不再彈出 Quote (Ctrl+L) 氣泡。',
+        sw_block_quote_desc: '劃詞選字不再彈出 Quote (Ctrl+L) 氣泡；隱藏後仍可透過選取文字右鍵選單使用「問問題 / Quote」。',
         sw_block_file_explorer_title: '屏蔽專案右鍵選單 Show in File Explorer',
         sw_block_file_explorer_desc: '屏蔽官方原生重複的 Show in File Explorer 選項，統一使用增強器提供的 Open Project Folder 快速開啟。',
         sw_block_sidebar_copy_title: '屏蔽左側欄右鍵原生 Copy 選項',
@@ -2010,7 +2010,7 @@
         sw_context_menu_title: 'Global Right-Click Enhancement',
         sw_context_menu_desc: 'Takes over sidebar, messages, and code copying with native-feeling actions.',
         sw_block_quote_title: 'Block Selection Quote (Ctrl+L) Popup',
-        sw_block_quote_desc: 'Prevents Quote bubble when selecting text, eliminating typing lag.',
+        sw_block_quote_desc: 'Prevents Quote bubble when selecting text, eliminating typing lag. You can still use "Ask / Quote" from the selection right-click menu.',
         sw_block_file_explorer_title: 'Block "Show in File Explorer" in Project Menu',
         sw_block_file_explorer_desc: 'Hides redundant native "Show in File Explorer" item in project context menu in favor of Open Project Folder.',
         sw_block_sidebar_copy_title: 'Block Native "Copy" in Sidebar Context Menu',
@@ -2136,15 +2136,31 @@
 
     function changeLanguage(val) {
       currentLang = val;
-      setDirty();
       applyI18n();
       try {
         fetch(`${API_BASE}/api/config`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ UI_LANG: val })
-        }).catch(() => {});
-      } catch (e) {}
+        }).then(res => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        }).then(data => {
+          if (!data || !data.success) {
+            setDirty();
+          } else if (!isDirty) {
+            const dock = document.getElementById('dockStatus');
+            if (dock) dock.classList.remove('dirty');
+            const dict = I18N_LOCAL[getEffectiveLang()] || I18N_LOCAL['zh-CN'];
+            const textEl = document.getElementById('dockStatusText');
+            if (textEl) textEl.textContent = dict['dock_synced'];
+          }
+        }).catch(() => {
+          setDirty();
+        });
+      } catch (e) {
+        setDirty();
+      }
     }
 
     /* -------------------------------------------------------------
@@ -2317,15 +2333,7 @@
       }
     });
 
-    document.getElementById('ENABLE_CONTEXT_MENU').addEventListener('change', (e) => {
-      document.getElementById('ENABLE_BLOCK_QUOTE_POPUP').checked = e.target.checked;
-      if (document.getElementById('ENABLE_BLOCK_FILE_EXPLORER')) {
-        document.getElementById('ENABLE_BLOCK_FILE_EXPLORER').checked = e.target.checked;
-      }
-      if (document.getElementById('ENABLE_BLOCK_SIDEBAR_COPY')) {
-        document.getElementById('ENABLE_BLOCK_SIDEBAR_COPY').checked = e.target.checked;
-      }
-    });
+    // 子开关禁用态与视觉置灰由 updateVisualHierarchy() 统一联动，不覆盖用户原有偏好
 
     document.getElementById('ENABLE_SYSTEM_TRAY').addEventListener('change', async (e) => {
       try {

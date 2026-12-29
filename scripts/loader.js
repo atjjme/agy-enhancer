@@ -87,9 +87,10 @@ const DEFAULT_CONFIG = {
   ENABLE_BLOCK_CHAT_BOTTOM_BUTTON: true,
   ENABLE_PROJECT_ARCHIVER: true,
   ENABLE_SCROLL_PERSISTENCE: true,
-  ENABLE_SMART_UNREAD: true,
+  ENABLE_SMART_UNREAD: false,
   UI_THEME: 'classic-default.html',
-  UI_LANG: 'auto',
+  UI_THEME_MODE: 'system',
+  UI_LANG: 'zh-CN',
 };
 
 const MAX_LOG_SIZE = 3 * 1024 * 1024; // 3MB 日志上限
@@ -453,11 +454,14 @@ function getStoredConfig() {
   return config;
 }
 
+let suppressConfigWatchUntil = 0;
+
 function saveStoredConfig(newConfig) {
   try {
     const current = getStoredConfig();
     const merged = Object.assign({}, current, newConfig);
     const jsonStr = JSON.stringify(merged, null, 2);
+    suppressConfigWatchUntil = Date.now() + 1000;
     try {
       const dir = path.dirname(configFile);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -466,6 +470,7 @@ function saveStoredConfig(newConfig) {
     try {
       fs.writeFileSync(localConfigFile, jsonStr, 'utf8');
     } catch (e) {}
+    suppressConfigWatchUntil = Date.now() + 500;
     return merged;
   } catch (e) {
     log('[Config Save Error]', e?.message || e);
@@ -1105,7 +1110,7 @@ function injectEnhancer(ws) {
     const unreadCount = Object.keys(storedUnreadStates).length;
     const config = getStoredConfig();
     log(`>>> Injecting enhancer script (branch: ${branch || 'master'}, scroll memory: ${positionCount}, unread: ${unreadCount}, master: ${config.ENABLE_MASTER !== false})`);
-    const prefix = `window.__AGY_BRANCH_TAG__ = ${JSON.stringify(tag)};\nwindow.__AGY_BRANCH_NAME__ = ${JSON.stringify(branch)};\nwindow.__AGY_CONFIG__ = ${JSON.stringify(config)};\nwindow.__AGY_STORED_SCROLL_POSITIONS__ = ${JSON.stringify(storedPositions)};\nwindow.__AGY_STORED_UNREAD_STATES__ = ${JSON.stringify(storedUnreadStates)};\nwindow.__AGY_SETTINGS_FILE__ = ${JSON.stringify(settingsHtmlFile)};\n`;
+    const prefix = `window.__AGY_BRANCH_TAG__ = ${JSON.stringify(tag)};\nwindow.__AGY_BRANCH_NAME__ = ${JSON.stringify(branch)};\nwindow.__AGY_HOME_DIR__ = ${JSON.stringify(os.homedir())};\nwindow.__AGY_CONFIG__ = ${JSON.stringify(config)};\nwindow.__AGY_STORED_SCROLL_POSITIONS__ = ${JSON.stringify(storedPositions)};\nwindow.__AGY_STORED_UNREAD_STATES__ = ${JSON.stringify(storedUnreadStates)};\nwindow.__AGY_SETTINGS_FILE__ = ${JSON.stringify(settingsHtmlFile)};\n`;
     const code = prefix + fs.readFileSync(enhancerFile, 'utf8');
     targetWs.send(JSON.stringify({
       id: Math.floor(Math.random() * 100000),
@@ -1169,22 +1174,29 @@ try {
 
 // 监听配置文件变动：用户保存设置后，自动热重载最新配置到窗口
 let configDebounceTimer = null;
+function scheduleConfigReload(reason) {
+  if (isShuttingDown || !currentWs) return;
+  if (configDebounceTimer) clearTimeout(configDebounceTimer);
+  configDebounceTimer = setTimeout(() => {
+    configDebounceTimer = null;
+    if (!isShuttingDown && currentWs) {
+      log(reason);
+      injectEnhancer(currentWs);
+    }
+  }, 150);
+}
+
 function setupConfigFileWatcher(targetFile) {
   try {
-    if (fs.existsSync(targetFile)) {
-      fs.watch(targetFile, () => {
-        if (isShuttingDown) return;
-        if (currentWs) {
-          if (configDebounceTimer) clearTimeout(configDebounceTimer);
-          configDebounceTimer = setTimeout(() => {
-            if (!isShuttingDown) {
-              log('[Config Watcher] Configuration updated on disk, reinjecting enhancer...');
-              injectEnhancer(currentWs);
-            }
-          }, 120);
-        }
-      });
-    }
+    const dir = path.dirname(targetFile);
+    const baseName = path.basename(targetFile).toLowerCase();
+    if (!fs.existsSync(dir)) return;
+    fs.watch(dir, (_eventType, filename) => {
+      if (isShuttingDown) return;
+      if (!filename || String(filename).toLowerCase() !== baseName) return;
+      if (Date.now() < suppressConfigWatchUntil) return;
+      scheduleConfigReload('[Config Watcher] Configuration updated on disk, reinjecting enhancer...');
+    });
   } catch (e) {}
 }
 setupConfigFileWatcher(configFile);
@@ -2397,6 +2409,12 @@ function startEmbeddedSettingsServer() {
             newConfig.ENABLE_SYSTEM_TRAY = bVal;
           }
           const saved = saveStoredConfig(newConfig);
+
+          // 取消可能排队的文件监听防抖，避免与下方即时热重载重复触发
+          if (configDebounceTimer) {
+            clearTimeout(configDebounceTimer);
+            configDebounceTimer = null;
+          }
 
           // 核心优势：配置保存瞬间，直接内存热重载注入客户端！
           if (currentWs) {
