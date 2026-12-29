@@ -1363,7 +1363,7 @@
               <span class="item-title" data-i18n="sw_nav_buttons_title">右下角常驻智能翻页双按钮</span>
               <span class="item-tag recommended" data-i18n="tag_core">核心功能</span>
             </div>
-            <div class="item-desc" data-i18n="sw_nav_buttons_desc">在对话右下角提供向上（↑）/向下（↓）平滑滚动翻阅长对话，双击可直接瞬间直达最新消息。</div>
+            <div class="item-desc" data-i18n="sw_nav_buttons_desc">在对话右下角提供向上（↑）/向下（↓）平滑翻页，双击直达最新消息，与原生左侧点状导航互补。</div>
           </div>
           <label class="switch-ui">
             <input type="checkbox" id="ENABLE_NAV_BUTTONS">
@@ -1377,7 +1377,7 @@
               <span class="item-title" data-i18n="sw_block_bottom_btn_title">屏蔽聊天输入框上方官方原生向下按钮</span>
               <span class="item-tag block-native" data-i18n="tag_block_native">屏蔽原生功能</span>
             </div>
-            <div class="item-desc" data-i18n="sw_block_bottom_btn_desc">向上翻看历史消息时，自动屏蔽官方在输入框正上方弹出的遮挡性（↓）小圆钮。</div>
+            <div class="item-desc" data-i18n="sw_block_bottom_btn_desc">向上翻阅历史时隐藏输入框上方的原生回底按钮（会连带隐藏其未读消息角标）。</div>
           </div>
           <label class="switch-ui">
             <input type="checkbox" id="ENABLE_BLOCK_CHAT_BOTTOM_BUTTON">
@@ -1391,7 +1391,7 @@
               <span class="item-title" data-i18n="sw_scroll_persist_title">多会话阅读进度记忆与自动回滚</span>
               <span class="item-tag recommended" data-i18n="tag_recommended">体验优化</span>
             </div>
-            <div class="item-desc" data-i18n="sw_scroll_persist_desc">在左侧切换不同对话时，自动恢复您上次阅读的历史位置，告别每次切换都滚到底部重新翻找。</div>
+            <div class="item-desc" data-i18n="sw_scroll_persist_desc">在左侧切换不同对话时恢复上次阅读位置。客户端 2.43.1 已有会内内存级滚动记忆，本功能提供跨重启/刷新持久化。</div>
           </div>
           <label class="switch-ui">
             <input type="checkbox" id="ENABLE_SCROLL_PERSISTENCE">
@@ -1406,7 +1406,7 @@
               <span class="item-title" data-i18n="sw_smart_unread_title">智能未读/已读状态精确追踪</span>
               <span class="item-tag" data-i18n="tag_disabled_default">默认关闭</span>
             </div>
-            <div class="item-desc" data-i18n="sw_smart_unread_desc">真实触底阅读后才将消息标记为已读，避免切换经过被误标已读。关停后可停止定时器节省资源。</div>
+            <div class="item-desc" data-i18n="sw_smart_unread_desc">真实触底阅读后才标记已读。客户端 2.43.1 已原生支持未读红点、Mark Read 与 Resolve，默认关闭，按需开启。</div>
           </div>
           <label class="switch-ui">
             <input type="checkbox" id="ENABLE_SMART_UNREAD">
@@ -1531,10 +1531,10 @@
           <div class="setting-item-row" style="padding: 10px 0 4px 0; border: none; border-top: 1px dashed var(--border-subtle); margin-top: 8px;" data-keywords="block show in file explorer 屏蔽 原生 文件夹 项目 资源管理器 右键">
             <div class="item-meta">
               <div class="item-title-row">
-                <span class="item-title" style="font-size: 13px;" data-i18n="sw_block_file_explorer_title">屏蔽项目右键菜单 Show in File Explorer</span>
+                <span class="item-title" style="font-size: 13px;" data-i18n="sw_block_file_explorer_title">屏蔽项目右键「在文件管理器中显示」</span>
                 <span class="item-tag block-native" data-i18n="tag_block_native">屏蔽原生功能</span>
               </div>
-              <div class="item-desc" style="font-size: 12px;" data-i18n="sw_block_file_explorer_desc">屏蔽官方原生重复的 Show in File Explorer 菜单项，统一使用增强器提供的 Open Project Folder 快捷打开。</div>
+              <div class="item-desc" style="font-size: 12px;" data-i18n="sw_block_file_explorer_desc">屏蔽原生重复的「在文件管理器中显示」菜单项，统一使用增强器的「打开项目文件夹」。</div>
             </div>
             <label class="switch-ui mini-switch">
               <input type="checkbox" id="ENABLE_BLOCK_FILE_EXPLORER">
@@ -1545,10 +1545,10 @@
           <div class="setting-item-row" style="padding: 10px 0 4px 0; border: none; border-top: 1px dashed var(--border-subtle); margin-top: 8px;" data-keywords="block sidebar copy 屏蔽 原生 复制 copy 侧栏 菜单">
             <div class="item-meta">
               <div class="item-title-row">
-                <span class="item-title" style="font-size: 13px;" data-i18n="sw_block_sidebar_copy_title">屏蔽左侧栏右键原生 Copy 菜单项</span>
+                <span class="item-title" style="font-size: 13px;" data-i18n="sw_block_sidebar_copy_title">屏蔽左侧栏右键原生「复制」菜单项</span>
                 <span class="item-tag block-native" data-i18n="tag_block_native">屏蔽原生功能</span>
               </div>
-              <div class="item-desc" style="font-size: 12px;" data-i18n="sw_block_sidebar_copy_desc">屏蔽左侧栏会话与项目右键菜单中官方原生的 Copy 多级子菜单及复制项，统一纯净交互。</div>
+              <div class="item-desc" style="font-size: 12px;" data-i18n="sw_block_sidebar_copy_desc">屏蔽左侧栏会话与项目右键菜单中的原生复制子菜单及复制项，统一纯净交互。</div>
             </div>
             <label class="switch-ui mini-switch">
               <input type="checkbox" id="ENABLE_BLOCK_SIDEBAR_COPY">
@@ -1591,7 +1591,7 @@
             <div class="item-title-row">
               <span class="item-title" data-i18n="sw_project_archiver_title">左侧项目折叠与归档抽屉</span>
             </div>
-            <div class="item-desc" data-i18n="sw_project_archiver_desc">鼠标悬停一键隐藏暂不需要的项目，保持侧栏干净整洁；并在侧边栏 Projects 旁提供专属归档抽屉。</div>
+            <div class="item-desc" data-i18n="sw_project_archiver_desc">鼠标悬停快速隐藏暂不需要的项目。客户端 2.43.1 已支持原生项目/会话归档，本功能提供归档折叠浏览面板。</div>
             <div class="item-warning" data-i18n="sw_project_archiver_warn">⚠️ 关闭后已归档项目仍保持隐藏，重新开启即可随时点开抽屉恢复。</div>
           </div>
           <label class="switch-ui">
@@ -1754,13 +1754,13 @@
         sec_chat_title: '对话与阅读',
         sec_chat_subtitle: '长对话快速滚动、记忆恢复与阅读标记',
         sw_nav_buttons_title: '右下角常驻智能翻页双按钮',
-        sw_nav_buttons_desc: '在对话右下角提供向上（↑）/向下（↓）平滑滚动翻阅长对话，双击可直接瞬间直达最新消息。',
+        sw_nav_buttons_desc: '在对话右下角提供向上（↑）/向下（↓）平滑翻页，双击直达最新消息，与原生左侧点状导航互补。',
         sw_block_bottom_btn_title: '屏蔽聊天输入框上方官方原生向下按钮',
-        sw_block_bottom_btn_desc: '向上翻看历史消息时，自动屏蔽官方在输入框正上方弹出的遮挡性（↓）小圆钮。',
+        sw_block_bottom_btn_desc: '向上翻阅历史时隐藏输入框上方的原生回底按钮（会连带隐藏其未读消息角标）。',
         sw_scroll_persist_title: '多会话阅读进度记忆与自动回滚',
-        sw_scroll_persist_desc: '在左侧切换不同对话时，自动恢复您上次阅读的历史位置，告别每次切换都滚到底部重新翻找。',
+        sw_scroll_persist_desc: '在左侧切换不同对话时恢复上次阅读位置。客户端 2.43.1 已有会内内存级滚动记忆，本功能提供跨重启/刷新持久化。',
         sw_smart_unread_title: '智能未读/已读状态精确追踪',
-        sw_smart_unread_desc: '真实触底阅读后才将消息标记为已读，避免切换经过被误标已读。关停后可停止定时器节省资源。',
+        sw_smart_unread_desc: '真实触底阅读后才标记已读。客户端 2.43.1 已原生支持未读红点、Mark Read 与 Resolve，默认关闭，按需开启。',
         sw_pinned_summary_title: 'AI 回复钉选与画中画速览 (PiP)',
         sw_pinned_summary_desc: '在 AI 回复卡片上提供钉选按钮，在顶部生成悬浮胶囊与独立可拖拽速览卡片，边看长代码边继续提问。',
         sec_worktree_title: '分支与工作树',
@@ -1777,16 +1777,16 @@
         sw_context_menu_desc: '接管侧边栏项目/会话、聊天内容、代码块与图片的右键操作。关闭后彻底不拦截原生右键。',
         sw_block_quote_title: '屏蔽选中文本时的 Quote 浮窗气泡',
         sw_block_quote_desc: '划词选择文字时不再弹出官方 Quote (Ctrl+L) 气泡，彻底消除文本选择时的卡顿感；隐藏后仍可通过选中文本右键菜单使用「问问题 / Quote」（从属于右键菜单开关）。',
-        sw_block_file_explorer_title: '屏蔽项目右键菜单 Show in File Explorer',
-        sw_block_file_explorer_desc: '屏蔽官方原生重复的 Show in File Explorer 菜单项，统一使用增强器提供的 Open Project Folder 快捷打开。',
-        sw_block_sidebar_copy_title: '屏蔽左侧栏右键原生 Copy 菜单项',
-        sw_block_sidebar_copy_desc: '屏蔽左侧栏会话与项目右键菜单中官方原生的 Copy 多级子菜单及复制项，统一纯净交互。',
+        sw_block_file_explorer_title: '屏蔽项目右键「在文件管理器中显示」',
+        sw_block_file_explorer_desc: '屏蔽原生重复的「在文件管理器中显示」菜单项，统一使用增强器的「打开项目文件夹」。',
+        sw_block_sidebar_copy_title: '屏蔽左侧栏右键原生「复制」菜单项',
+        sw_block_sidebar_copy_desc: '屏蔽左侧栏会话与项目右键菜单中的原生复制子菜单及复制项，统一纯净交互。',
         sec_visual_title: '视觉与辅助',
         sec_visual_subtitle: '注入指示、项目抽屉与界面清爽化',
         sw_status_indicator_title: '右上角常驻绿色运行指示点',
         sw_status_indicator_desc: '在 Antigravity 界面右上角显示精致的微小绿点，并在启动注入成功时提供优雅的展开反馈。',
         sw_project_archiver_title: '左侧项目折叠与归档抽屉',
-        sw_project_archiver_desc: '鼠标悬停一键隐藏暂不需要的项目，保持侧栏干净整洁；并在侧边栏 Projects 旁提供专属归档抽屉。',
+        sw_project_archiver_desc: '鼠标悬停快速隐藏暂不需要的项目。客户端 2.43.1 已支持原生项目/会话归档，本功能提供归档折叠浏览面板。',
         sw_project_archiver_warn: '⚠️ 关闭后已归档项目仍保持隐藏，重新开启即可随时点开抽屉恢复。',
         tag_recommended: '推荐开启',
         tag_block_native: '屏蔽原生功能',
@@ -1799,6 +1799,7 @@
         btn_reset: '恢复默认',
         btn_save: '保存设置',
         toast_saved: '✅ 配置已成功保存并即时生效！',
+        toast_save_err: '❌ 配置保存失败，请重试',
         toast_reset: '已恢复为推荐默认值 (点击保存后生效)',
         dialog_reset: '确定要恢复到推荐的默认配置吗？',
         sec_about_title: '关于与更新',
@@ -1871,13 +1872,13 @@
         sec_chat_title: '對話與閱讀',
         sec_chat_subtitle: '長對話快速捲動、記憶恢復與標記',
         sw_nav_buttons_title: '右下角常駐智慧翻頁雙按鈕',
-        sw_nav_buttons_desc: '平滑向上/向下捲動長對話，雙擊直達最新訊息。',
+        sw_nav_buttons_desc: '在對話右下角提供向上（↑）/向下（↓）平滑翻頁，雙擊直達最新訊息，與原生左側點狀導覽互補。',
         sw_block_bottom_btn_title: '屏蔽輸入框上方原生向下圖示',
-        sw_block_bottom_btn_desc: '向上翻閱時不再彈出官方居中向下滾動圓鈕。',
+        sw_block_bottom_btn_desc: '向上翻閱歷史時隱藏輸入框上方的原生回底按鈕（會連帶隱藏其未讀訊息角標）。',
         sw_scroll_persist_title: '多對話閱讀進度記憶與自動還原',
-        sw_scroll_persist_desc: '切換對話時精確還原上次瀏覽位置。',
+        sw_scroll_persist_desc: '在左側切換不同對話時恢復上次閱讀位置。客戶端 2.43.1 已有會內記憶體級捲動記憶，本功能提供跨重啟/重新整理持久化。',
         sw_smart_unread_title: '智慧未讀/已讀狀態精確追蹤',
-        sw_smart_unread_desc: '觸底閱讀後才標記已讀，避免誤判。',
+        sw_smart_unread_desc: '真實觸底閱讀後才標記已讀。客戶端 2.43.1 已原生支援未讀紅點、Mark Read 與 Resolve，預設關閉，按需開啟。',
         sw_pinned_summary_title: 'AI 回覆釘選與畫中畫速覽 (PiP)',
         sw_pinned_summary_desc: '在頂部生成懸浮膠囊與畫中畫速覽窗，邊看長文邊提問。',
         sec_worktree_title: '分支與工作樹',
@@ -1894,16 +1895,16 @@
         sw_context_menu_desc: '接管側邊欄、對話與程式碼塊右鍵操作。',
         sw_block_quote_title: '屏蔽選取文字時的 Quote 浮窗氣泡',
         sw_block_quote_desc: '劃詞選字不再彈出 Quote (Ctrl+L) 氣泡；隱藏後仍可透過選取文字右鍵選單使用「問問題 / Quote」。',
-        sw_block_file_explorer_title: '屏蔽專案右鍵選單 Show in File Explorer',
-        sw_block_file_explorer_desc: '屏蔽官方原生重複的 Show in File Explorer 選項，統一使用增強器提供的 Open Project Folder 快速開啟。',
-        sw_block_sidebar_copy_title: '屏蔽左側欄右鍵原生 Copy 選項',
-        sw_block_sidebar_copy_desc: '屏蔽左側欄對話與專案右鍵選單中官方原生的 Copy 多級子選單及複製項目。',
+        sw_block_file_explorer_title: '屏蔽專案右鍵「在檔案管理器中顯示」',
+        sw_block_file_explorer_desc: '屏蔽原生重複的「在檔案管理器中顯示」選單項，統一使用增強器的「開啟專案資料夾」。',
+        sw_block_sidebar_copy_title: '屏蔽左側欄右鍵原生「複製」選單項',
+        sw_block_sidebar_copy_desc: '屏蔽左側欄對話與專案右鍵選單中的原生複製子選單及複製項，統一純淨互動。',
         sec_visual_title: '視覺與輔助',
         sec_visual_subtitle: '注入指示與專案收納抽屜',
         sw_status_indicator_title: '右上角常駐綠色運行指示點',
         sw_status_indicator_desc: '在客戶端右上角顯示極小綠色狀態指示點。',
         sw_project_archiver_title: '左側專案折疊與歸檔抽屜',
-        sw_project_archiver_desc: '滑鼠懸停隱藏暫緩專案，提供專屬收納抽屜。',
+        sw_project_archiver_desc: '滑鼠懸停快速隱藏暫不需要的專案。客戶端 2.43.1 已支援原生專案/對話歸檔，本功能提供歸檔摺疊瀏覽面板。',
         sw_project_archiver_warn: '⚠️ 關閉不會還原已隱藏專案，重新開啟即可找回。',
         tag_recommended: '推薦開啟',
         tag_block_native: '屏蔽原生功能',
@@ -1916,6 +1917,7 @@
         btn_reset: '還原預設',
         btn_save: '儲存設定',
         toast_saved: '✅ 設定已成功儲存並即時生效！',
+        toast_save_err: '❌ 設定儲存失敗，請重試',
         toast_reset: '已還原為推薦預設值 (點擊儲存後生效)',
         dialog_reset: '確定要還原到推薦的預設設定嗎？',
         sec_about_title: '關於與更新',
@@ -1988,13 +1990,13 @@
         sec_chat_title: 'Chat & Reading',
         sec_chat_subtitle: 'Smooth scrolling, reading memory and state tracking',
         sw_nav_buttons_title: 'Bottom-Right Smart Double Scroll Buttons',
-        sw_nav_buttons_desc: 'Smart scroll up (↑) and down (↓). Double-click jumps to newest message.',
+        sw_nav_buttons_desc: 'Adds smooth up (↑) / down (↓) scroll buttons on the right (double-click jumps to latest), complementing the native left dot navigator.',
         sw_block_bottom_btn_title: 'Block Chat Input Bottom (↓) Button',
-        sw_block_bottom_btn_desc: 'Hides official downward button above the input while scrolling.',
+        sw_block_bottom_btn_desc: 'Hides the native Scroll to Bottom button above the input while scrolling up (also hides its unread message badge).',
         sw_scroll_persist_title: 'Multi-Session Reading Scroll Memory',
-        sw_scroll_persist_desc: 'Accurately restores your scroll position when switching conversations.',
+        sw_scroll_persist_desc: 'Restores your last scroll position across conversations. Client 2.43.1 has in-memory scroll recall per session; this feature persists it across restarts and reloads.',
         sw_smart_unread_title: 'Smart Read/Unread State Tracking',
-        sw_smart_unread_desc: 'Marks as read only upon genuine bottom view, preventing false reads.',
+        sw_smart_unread_desc: 'Marks conversations read only upon genuine bottom scroll. Client 2.43.1 natively supports unread dots, Mark Read, and Resolve; off by default, enable as needed.',
         sw_pinned_summary_title: 'Pinned Summaries & Picture-in-Picture (PiP)',
         sw_pinned_summary_desc: 'Pins key AI responses with top capsules and draggable PiP preview window.',
         sec_worktree_title: 'Worktree & Branch',
@@ -2011,16 +2013,16 @@
         sw_context_menu_desc: 'Takes over sidebar, messages, and code copying with native-feeling actions.',
         sw_block_quote_title: 'Block Selection Quote (Ctrl+L) Popup',
         sw_block_quote_desc: 'Prevents Quote bubble when selecting text, eliminating typing lag. You can still use "Ask / Quote" from the selection right-click menu.',
-        sw_block_file_explorer_title: 'Block "Show in File Explorer" in Project Menu',
-        sw_block_file_explorer_desc: 'Hides redundant native "Show in File Explorer" item in project context menu in favor of Open Project Folder.',
-        sw_block_sidebar_copy_title: 'Block Native "Copy" in Sidebar Context Menu',
-        sw_block_sidebar_copy_desc: 'Hides redundant official native Copy cascading submenus and items in sidebar context menus.',
+        sw_block_file_explorer_title: 'Block Project Menu "Reveal in File Manager"',
+        sw_block_file_explorer_desc: 'Hides the redundant native file-manager reveal item in the project context menu in favor of Open Project Folder.',
+        sw_block_sidebar_copy_title: 'Block Native Copy Items in Sidebar Menu',
+        sw_block_sidebar_copy_desc: 'Hides native copy submenus and copy items in sidebar project and conversation context menus.',
         sec_visual_title: 'Visual & UI',
         sec_visual_subtitle: 'Indicator status dot and project organizer',
         sw_status_indicator_title: 'Top-Right Green Status Indicator Dot',
         sw_status_indicator_desc: 'Displays an unobtrusive status dot in top-right corner of Antigravity.',
         sw_project_archiver_title: 'Left Sidebar Project Archiving Drawer',
-        sw_project_archiver_desc: 'Hover to collapse postponed projects into a dedicated archive drawer.',
+        sw_project_archiver_desc: 'Hover to quickly hide paused projects. Client 2.43.1 supports native project/conversation archiving; this feature provides a collapsible archive panel.',
         sw_project_archiver_warn: '⚠️ Disabling will keep archived projects hidden until re-enabled.',
         tag_recommended: 'Recommended',
         tag_block_native: 'Block Native',
@@ -2033,6 +2035,7 @@
         btn_reset: 'Restore Defaults',
         btn_save: 'Save Settings',
         toast_saved: '✅ Configuration saved and hot-reloaded successfully!',
+        toast_save_err: '❌ Failed to save configuration, please retry',
         toast_reset: 'Restored to recommended defaults (click Save to apply)',
         dialog_reset: 'Are you sure you want to restore all settings to recommended defaults?',
         sec_about_title: 'About & Updates',
@@ -2083,17 +2086,32 @@
     }
 
     function setThemeMode(mode) {
+      const prevMode = currentThemeMode;
       currentThemeMode = mode;
       localStorage.setItem('agy_theme_mode', mode);
       applyTheme();
+      const rollback = () => {
+        currentThemeMode = prevMode;
+        localStorage.setItem('agy_theme_mode', prevMode);
+        applyTheme();
+        const dict = I18N_LOCAL[getEffectiveLang()] || I18N_LOCAL['zh-CN'];
+        showToast(dict['toast_save_err'] || 'Save failed');
+      };
       // 同步给后台配置，使托盘与设置中心一致
       try {
         fetch(`${API_BASE}/api/config`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ UI_THEME_MODE: mode })
-        }).catch(() => {});
-      } catch (e) {}
+        }).then(res => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        }).then(data => {
+          if (!data || !data.success) rollback();
+        }).catch(() => rollback());
+      } catch (e) {
+        rollback();
+      }
     }
 
     if (window.matchMedia) {
@@ -2327,7 +2345,7 @@
       const el = document.getElementById(k);
       if (el) {
         el.addEventListener('change', () => {
-          setDirty();
+          if (k !== 'ENABLE_SYSTEM_TRAY') setDirty();
           updateVisualHierarchy();
         });
       }
@@ -2336,13 +2354,33 @@
     // 子开关禁用态与视觉置灰由 updateVisualHierarchy() 统一联动，不覆盖用户原有偏好
 
     document.getElementById('ENABLE_SYSTEM_TRAY').addEventListener('change', async (e) => {
+      const nextVal = e.target.checked;
+      const rollback = () => {
+        e.target.checked = !nextVal;
+        updateVisualHierarchy();
+        const dict = I18N_LOCAL[getEffectiveLang()] || I18N_LOCAL['zh-CN'];
+        showToast(dict['toast_save_err'] || 'Save failed');
+      };
       try {
-        await fetch(`${API_BASE}/api/config`, {
+        const res = await fetch(`${API_BASE}/api/config`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ENABLE_SYSTEM_TRAY: e.target.checked })
+          body: JSON.stringify({ ENABLE_SYSTEM_TRAY: nextVal })
         });
-      } catch (_) {}
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (!data || !data.success) {
+          rollback();
+        } else if (!isDirty) {
+          const dock = document.getElementById('dockStatus');
+          if (dock) dock.classList.remove('dirty');
+          const dict = I18N_LOCAL[getEffectiveLang()] || I18N_LOCAL['zh-CN'];
+          const textEl = document.getElementById('dockStatusText');
+          if (textEl) textEl.textContent = dict['dock_synced'];
+        }
+      } catch (_) {
+        rollback();
+      }
     });
 
     /* -------------------------------------------------------------

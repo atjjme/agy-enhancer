@@ -58,7 +58,7 @@
     ENABLE_SCROLL_POSITION_PERSISTENCE: true,
 
     // 【智能未读】是否开启智能已读/未读状态追踪与提醒
-    ENABLE_SMART_UNREAD: true,
+    ENABLE_SMART_UNREAD: false,
 
     // 导航按钮组距离窗口右边缘的距离（像素，建议 16~24px 贴近滚动条左侧）
     NAV_RIGHT: 20,
@@ -105,9 +105,12 @@
     USER_CONFIG.ENABLE_SCROLL_POSITION_PERSISTENCE = INJECTED_CONFIG.ENABLE_SCROLL_PERSISTENCE;
   }
 
-  // 轻量三语字典（跟随 UI_LANG，缺失时回退 navigator.language）
+  // 轻量三语字典（跟随 UI_LANG，为空或 auto 时回退 navigator.language）
   function resolveUiLang() {
-    const raw = String(INJECTED_CONFIG.UI_LANG || (typeof navigator !== 'undefined' ? navigator.language : '') || 'en').toLowerCase();
+    const configured = String(INJECTED_CONFIG.UI_LANG || '').trim().toLowerCase();
+    const raw = (!configured || configured === 'auto')
+      ? String((typeof navigator !== 'undefined' ? navigator.language : '') || 'en').trim().toLowerCase()
+      : configured;
     if (raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-mo' || raw.includes('hant')) return 'zh-TW';
     if (raw.startsWith('zh')) return 'zh-CN';
     return 'en';
@@ -204,6 +207,11 @@
   let toastResizeObserver = null;
   let toastWindowResizeHandler = null;
   let ensureToastMounted = null;
+  let navResizeObserver = null;
+  let navObservedContainer = null;
+  let navWindowResizeHandler = null;
+  let updatePageNavPosition = null;
+  let onHeartbeatNavPosition = null;
   let activeRestorationObserver = null;
   let forkFeatureTimer = null;
   let worktreeScanRafId = null;
@@ -316,6 +324,17 @@
       toastWindowResizeHandler = null;
     }
     ensureToastMounted = null;
+    if (navResizeObserver) {
+      try { navResizeObserver.disconnect(); } catch (e) {}
+      navResizeObserver = null;
+    }
+    navObservedContainer = null;
+    if (navWindowResizeHandler) {
+      window.removeEventListener('resize', navWindowResizeHandler);
+      navWindowResizeHandler = null;
+    }
+    updatePageNavPosition = null;
+    onHeartbeatNavPosition = null;
     if (activeRestorationObserver) {
       try { activeRestorationObserver.disconnect(); } catch (e) {}
       activeRestorationObserver = null;
@@ -528,7 +547,7 @@
         position: fixed;
         top: 9px;
         right: 12px;
-        z-index: 999999;
+        z-index: 45;
         background: rgba(24, 24, 27, 0.78);
         box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.1);
         backdrop-filter: blur(12px);
@@ -597,7 +616,7 @@
       /* 右侧滚动条旁常驻「翻页/页头页脚」按钮组 */
       #agy-page-nav-group {
         position: fixed !important;
-        right: ${USER_CONFIG.NAV_RIGHT}px !important;
+        right: ${USER_CONFIG.NAV_RIGHT}px;
         bottom: ${USER_CONFIG.NAV_BOTTOM}px !important;
         left: auto !important;
         top: auto !important;
@@ -714,13 +733,18 @@
       }
 
       /* 修复未归档项目展开或激活后操作图标常驻/在子对话上仍显现的问题：仅在鼠标直接悬停于项目卡片或呼出菜单时才显现 */
+      .group\\/header:has(button[data-project-card="true"]) [data-testid="project-header-actions"],
       .group\\/header:has(button[data-project-card="true"]) .absolute.right-1 {
         opacity: 0 !important;
         pointer-events: none !important;
         transition: opacity 0.15s ease;
       }
+      .group\\/header:has(button[data-project-card="true"]):hover [data-testid="project-header-actions"],
       .group\\/header:has(button[data-project-card="true"]):hover .absolute.right-1,
-      .group\\/header:has(button[data-project-card="true"]):has(button[aria-label="Project options"][aria-expanded="true"]) .absolute.right-1 {
+      .group\\/header:has(button[data-project-card="true"]):has(button[aria-label="Project options"][aria-expanded="true"]) [data-testid="project-header-actions"],
+      .group\\/header:has(button[data-project-card="true"]):has(button[aria-label="Project options"][aria-expanded="true"]) .absolute.right-1,
+      .group\\/header:has(button[data-project-card="true"]):has([data-testid="project-header-actions"] button[aria-expanded="true"]) [data-testid="project-header-actions"],
+      .group\\/header:has(button[data-project-card="true"]):has([data-testid="project-header-actions"] button[aria-expanded="true"]) .absolute.right-1 {
         opacity: 1 !important;
         pointer-events: auto !important;
       }
@@ -1651,14 +1675,28 @@
       const containerRect = container.getBoundingClientRect();
       const containerHeight = container.clientHeight;
 
-      const pages = Array.from(turnContainer.children).map((el, idx) => {
+      const visibleTurns = Array.from(turnContainer.children).filter((el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.classList?.contains('sr-only')) return false;
+        if (containerRect.height > 0) {
+          const r = el.getBoundingClientRect();
+          if (r.height <= 4 && el.offsetHeight <= 4) return false;
+        }
+        return true;
+      });
+
+      if (visibleTurns.length === 0) {
+        return { container, pages: [] };
+      }
+
+      const pages = visibleTurns.map((el, idx) => {
         const elRect = el.getBoundingClientRect();
         // 使用相对视口计算 + 当前滚动偏移，彻底免疫 offsetParent 层级差异与分屏 CSS 定位影响
         const top = (containerRect.height > 0 && elRect.height > 0)
           ? Math.round(elRect.top - containerRect.top + container.scrollTop)
           : el.offsetTop;
 
-        const isLast = (idx === turnContainer.children.length - 1);
+        const isLast = (idx === visibleTurns.length - 1);
         let sumChildHeight = 0;
         if (el.children.length > 0) {
           for (let i = 0; i < el.children.length; i++) {
@@ -1983,6 +2021,43 @@
       group.appendChild(downBtn);
       group.removeAttribute('style');
       document.body.appendChild(group);
+
+      updatePageNavPosition = () => {
+        const navGroup = document.getElementById('agy-page-nav-group');
+        if (!navGroup) return;
+        const container = getChatScrollContainer(getActivePane());
+        if (container && container.isConnected) {
+          const rect = container.getBoundingClientRect();
+          if (rect.width > 100 && rect.height > 100) {
+            const rightOffset = Math.max(12, Math.round(window.innerWidth - rect.right + 16));
+            navGroup.style.setProperty('right', `${rightOffset}px`, 'important');
+          } else {
+            navGroup.style.setProperty('right', `${USER_CONFIG.NAV_RIGHT}px`, 'important');
+          }
+          if (typeof ResizeObserver === 'function' && navObservedContainer !== container) {
+            if (navResizeObserver) {
+              try { navResizeObserver.disconnect(); } catch (e) {}
+            }
+            navObservedContainer = container;
+            navResizeObserver = new ResizeObserver(() => {
+              if (updatePageNavPosition) updatePageNavPosition();
+            });
+            try { navResizeObserver.observe(container); } catch (e) {}
+          }
+        } else {
+          navGroup.style.setProperty('right', `${USER_CONFIG.NAV_RIGHT}px`, 'important');
+        }
+      };
+
+      if (navWindowResizeHandler) {
+        window.removeEventListener('resize', navWindowResizeHandler);
+      }
+      navWindowResizeHandler = () => {
+        if (updatePageNavPosition) updatePageNavPosition();
+      };
+      window.addEventListener('resize', navWindowResizeHandler, { passive: true });
+      onHeartbeatNavPosition = updatePageNavPosition;
+      updatePageNavPosition();
 
       return group;
     }
@@ -3539,13 +3614,12 @@
         // 2. 为当前可见的活跃项目卡片添加快捷归档小按钮
         const projectCards = document.querySelectorAll('button[data-project-card="true"]');
         projectCards.forEach(card => {
-          const headerContainer = card.parentElement?.parentElement;
-          const rightActions = headerContainer?.querySelector('.absolute.right-1');
+          const headerContainer = card.closest('[data-testid="project-header-container"], .group\\/header');
+          const rightActions = headerContainer?.querySelector('[data-testid="project-header-actions"], .absolute.right-1');
           if (!rightActions) return;
 
           if (!rightActions.querySelector('.agy-quick-archive-btn')) {
-            const projectNameSpan = card.querySelector('.truncate');
-            const projectName = projectNameSpan?.innerText?.trim();
+            const projectName = (card.getAttribute('data-project-label') || card.querySelector('.truncate')?.textContent || '').trim();
             const projectItem = projects.find(p => p.project?.name === projectName && !p.project?.archived);
 
             if (projectItem) {
@@ -3608,8 +3682,8 @@
         }
 
         nativeMenuPointerDownHandler = (e) => {
-          const btn = e.target?.closest?.('button[aria-label="More options"]');
-          const projBtn = e.target?.closest?.('button[aria-label="Project options"]');
+          const btn = e.target?.closest?.('button[data-testid="conversation-kebab"], button[aria-label="More options"]');
+          const projBtn = e.target?.closest?.('button[aria-label="Project options"], [data-testid="project-header-actions"] button[aria-haspopup="menu"], [data-testid="project-header-actions"] button:not(.agy-quick-archive-btn):last-of-type');
           if (btn) {
             const row = btn.closest('[data-testid="conversation-row-sidebar"]');
             if (row) {
@@ -3705,7 +3779,7 @@
                                  }));
             if (isSingleCopy) {
               menu.setAttribute('data-agy-enhanced', 'true');
-              const popper = menu.closest('[data-radix-popper-content-wrapper], [data-base-ui-popup], [data-open]') || menu.parentElement || menu;
+              const popper = menu.closest('[data-radix-popper-content-wrapper], [data-base-ui-portal], .agy-overlay[role="menu"]') || menu.parentElement || menu;
               popper.style.setProperty('display', 'none', 'important');
               popper.remove();
               return;
@@ -3784,28 +3858,30 @@
             // 屏蔽官方原生多级 Copy 菜单项
             if (USER_CONFIG.ENABLE_BLOCK_SIDEBAR_COPY !== false) {
               const removeNativeCopy = () => {
-                const items = Array.from(menu.querySelectorAll('[role="menuitem"], div'));
+                let removed = false;
+                const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
                 for (const item of items) {
-                  if (item.classList?.contains('agy-native-enhanced')) continue;
+                  if (item.classList?.contains('agy-native-enhanced') || item.closest('.agy-native-enhanced')) continue;
                   const testid = (item.getAttribute?.('data-testid') || '').toLowerCase();
                   const text = (item.textContent || '').trim().toLowerCase();
                   if (
+                    testid === 'conversation-copy-submenu' ||
+                    testid === 'conversation-copy-link-menu-item' ||
+                    testid === 'group-header-copy-item' ||
                     testid.includes('copy') ||
                     text === 'copy' ||
-                    text.startsWith('copy') ||
+                    text === 'copy link' ||
                     text === '复制' ||
-                    text.startsWith('复制')
+                    text === '复制链接'
                   ) {
-                    const targetItem = item.closest('[role="menuitem"]') || item;
-                    targetItem.remove();
-                    return true;
+                    item.remove();
+                    removed = true;
                   }
                 }
-                return false;
+                return removed;
               };
-              if (!removeNativeCopy()) {
-                requestAnimationFrame(removeNativeCopy);
-              }
+              removeNativeCopy();
+              requestAnimationFrame(removeNativeCopy);
             }
 
             // 1. 原生项与复制项之间的分隔线（若原生菜单末尾已有分隔线则复用，避免出现双分隔线）
@@ -4079,9 +4155,21 @@
           }
 
           const menuText = menu.textContent || '';
-          const hasProjectActions = menu.querySelector('[data-testid="project-delete-menu-item"]') ||
-                                    menu.querySelector('[data-testid="project-rename-menu-item"]') ||
-                                    menu.querySelector('[data-testid="project-settings-menu-item"]') ||
+          const hasProjectActions = menu.querySelector(
+            '[data-testid="group-header-pin-item"], ' +
+            '[data-testid="group-header-copy-item"], ' +
+            '[data-testid="group-header-settings-item"], ' +
+            '[data-testid="group-header-reveal-item"], ' +
+            '[data-testid="group-header-cider-item"], ' +
+            '[data-testid="group-header-rename-item"], ' +
+            '[data-testid="group-header-move-up-item"], ' +
+            '[data-testid="group-header-move-down-item"], ' +
+            '[data-testid="group-header-archive-item"], ' +
+            '[data-testid="group-header-delete-item"], ' +
+            '[data-testid="project-delete-menu-item"], ' +
+            '[data-testid="project-rename-menu-item"], ' +
+            '[data-testid="project-settings-menu-item"]'
+          ) ||
                                     menuText.includes('Workspace Settings') ||
                                     menuText.includes('Archive Workspace') ||
                                     menuText.includes('Delete Workspace') ||
@@ -4104,12 +4192,13 @@
             if (!projectName) {
               const activeProjCard = document.querySelector(
                 'button[data-project-card="true"][data-selected="true"], ' +
+                '[data-testid="project-header-container"]:has([data-testid="project-header-actions"] button[aria-expanded="true"]) button[data-project-card="true"], ' +
                 'button[data-project-card="true"]:has(button[aria-label="Project options"][aria-expanded="true"]), ' +
                 '.group\\/header:has(button[aria-label="Project options"][aria-expanded="true"]) button[data-project-card="true"]'
               );
               if (activeProjCard) {
                 const projObj = resolveProjectFromElement(activeProjCard);
-                projectName = projObj?.name || activeProjCard.querySelector('.truncate')?.innerText?.trim() || '';
+                projectName = projObj?.name || activeProjCard.getAttribute('data-project-label') || activeProjCard.querySelector('.truncate')?.textContent?.trim() || '';
                 if (!targetProject && projObj) targetProject = projObj;
               }
             }
@@ -4149,29 +4238,37 @@
             // 屏蔽官方原生 "Show in File Explorer" 菜单项
             if (USER_CONFIG.ENABLE_BLOCK_FILE_EXPLORER !== false) {
               const removeExplorerItem = () => {
-                const items = Array.from(menu.querySelectorAll('[role="menuitem"], div'));
+                let removed = false;
+                const exactItems = Array.from(menu.querySelectorAll('[data-testid="group-header-reveal-item"]'));
+                for (const item of exactItems) {
+                  if (item.classList?.contains('agy-native-enhanced') || item.closest('.agy-native-enhanced')) continue;
+                  item.remove();
+                  removed = true;
+                }
+                const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
                 for (const item of items) {
                   if (item.classList?.contains('agy-native-enhanced') || item.closest('.agy-native-enhanced')) continue;
                   const testid = (item.getAttribute?.('data-testid') || '').toLowerCase();
                   const text = (item.textContent || '').trim().toLowerCase();
                   if (
+                    testid === 'group-header-reveal-item' ||
                     testid.includes('file-explorer') ||
                     testid.includes('show-in-explorer') ||
                     text === 'show in file explorer' ||
                     text.includes('show in file explorer') ||
                     text.includes('show in explorer') ||
                     text.includes('show in finder') ||
+                    text.includes('reveal in finder') ||
+                    text.includes('show in file manager') ||
                     text.includes('在文件资源管理器中显示') ||
                     text.includes('在资源管理器中显示') ||
                     text.includes('在访达中显示')
                   ) {
-                    const targetItem = item.closest('[role="menuitem"]') || item;
-                    if (targetItem.classList?.contains('agy-native-enhanced') || targetItem.closest('.agy-native-enhanced')) continue;
-                    targetItem.remove();
-                    return true;
+                    item.remove();
+                    removed = true;
                   }
                 }
-                return false;
+                return removed;
               };
               if (!removeExplorerItem()) {
                 requestAnimationFrame(removeExplorerItem);
@@ -4181,29 +4278,30 @@
             // 屏蔽官方原生 "Copy" / "Copy Project Name" 菜单项
             if (USER_CONFIG.ENABLE_BLOCK_SIDEBAR_COPY !== false) {
               const removeProjCopy = () => {
-                const items = Array.from(menu.querySelectorAll('[role="menuitem"], div'));
+                let removed = false;
+                const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
                 for (const item of items) {
                   if (item.classList?.contains('agy-native-enhanced') || item.closest('.agy-native-enhanced')) continue;
                   const testid = (item.getAttribute?.('data-testid') || '').toLowerCase();
                   const text = (item.textContent || '').trim().toLowerCase();
                   if (
+                    testid === 'group-header-copy-item' ||
+                    testid === 'conversation-copy-submenu' ||
+                    testid === 'conversation-copy-link-menu-item' ||
                     testid.includes('copy') ||
                     text === 'copy' ||
-                    text.startsWith('copy') ||
+                    text === 'copy link' ||
                     text === '复制' ||
-                    text.startsWith('复制')
+                    text === '复制链接'
                   ) {
-                    const targetItem = item.closest('[role="menuitem"]') || item;
-                    if (targetItem.classList?.contains('agy-native-enhanced') || targetItem.closest('.agy-native-enhanced')) continue;
-                    targetItem.remove();
-                    return true;
+                    item.remove();
+                    removed = true;
                   }
                 }
-                return false;
+                return removed;
               };
-              if (!removeProjCopy()) {
-                requestAnimationFrame(removeProjCopy);
-              }
+              removeProjCopy();
+              requestAnimationFrame(removeProjCopy);
             }
 
             const targetUri = getProjectFolderUri(targetProject);
@@ -4258,7 +4356,7 @@
             }
 
             // 将原生项目/工作区 Delete Workspace / Delete Project 项置于最底部并赋予红色字体
-            const nativeProjDelete = menu.querySelector('[data-testid="project-delete-menu-item"]') ||
+            const nativeProjDelete = menu.querySelector('[data-testid="group-header-delete-item"], [data-testid="project-delete-menu-item"]') ||
               Array.from(menu.querySelectorAll('[role="menuitem"]')).find(el => {
                 if (el.classList?.contains('agy-native-enhanced')) return false;
                 const txt = el.textContent?.trim()?.toLowerCase();
@@ -4337,11 +4435,10 @@
                   if (node.getAttribute?.('role') === 'menu' ||
                       node.getAttribute?.('role') === 'menuitem' ||
                       node.hasAttribute?.('data-radix-popper-content-wrapper') ||
-                      node.hasAttribute?.('data-base-ui-popup') ||
-                      node.hasAttribute?.('data-popup-open') ||
-                      node.hasAttribute?.('data-open') ||
+                      node.hasAttribute?.('data-base-ui-portal') ||
+                      node.classList?.contains?.('agy-overlay') ||
                       node.classList?.contains?.('agy-options-dropdown') ||
-                      node.querySelector?.('[role="menu"], [role="menuitem"], [data-radix-popper-content-wrapper], [data-base-ui-popup], [data-popup-open]')) {
+                      node.querySelector?.('[role="menu"], [role="menuitem"], [data-radix-popper-content-wrapper], [data-base-ui-portal], .agy-overlay[role="menu"]')) {
                     hasMenuRelevantNode = true;
                     break;
                   }
@@ -4660,7 +4757,7 @@
         if (!imgEl) return `media_${Date.now()}.png`;
 
         // 0. 如果在 Artifact Viewer 中，且当前工件有明确的本地文件名，优先使用该工件真实文件名
-        const inArtifactViewer = imgEl.closest('[aria-label="Artifact Viewer"], [role="region"][aria-label="Artifact Viewer"], [aria-label="Artifact Viewer header"], #artifact-container, .artifact-view, [data-testid="artifact-view"]');
+        const inArtifactViewer = imgEl.closest('[data-testid="artifact-view"], [data-aux-pane-open="true"], [aria-label="Artifact Viewer"], [role="region"][aria-label="Artifact Viewer"], [aria-label="Artifact Viewer header"], #artifact-container, .artifact-view');
         if (inArtifactViewer) {
           const activePath = getActiveArtifactPath(imgEl);
           if (activePath && !activePath.startsWith('ARTIFACT:')) {
@@ -4784,8 +4881,11 @@
         const tabBtn = target?.closest?.('button[data-tab-id], [role="tab"], [class*="tab-"]');
         if (tabBtn) {
           const tabId = tabBtn.getAttribute('data-tab-id');
-          if (tabId && tabId.startsWith('artifact__')) {
-            return parseArtifactUri(tabId.slice('artifact__'.length));
+          if (tabId) {
+            if (tabId.startsWith('artifact__')) {
+              return parseArtifactUri(tabId.slice('artifact__'.length));
+            }
+            return null;
           }
           const tabTitle = tabBtn.getAttribute('title') || tabBtn.innerText?.trim();
           if (tabTitle) {
@@ -4804,18 +4904,25 @@
           // 1a. 检查当前活跃 Tab 容器的 data-active-tab-id 属性
           const activeTabContainer = auxPane.querySelector('[data-active-tab-id]');
           const activeTabId = activeTabContainer?.getAttribute('data-active-tab-id');
-          if (activeTabId && activeTabId.startsWith('artifact__')) {
-            return parseArtifactUri(activeTabId.slice('artifact__'.length));
+          if (activeTabId) {
+            if (activeTabId.startsWith('artifact__')) {
+              return parseArtifactUri(activeTabId.slice('artifact__'.length));
+            }
+            return null;
           }
 
-          // 1b. 检查具有高亮状态的 Tab 按钮 (bg-secondary 且 text-foreground)
-          const activeTabBtn = Array.from(auxPane.querySelectorAll('button')).find(b => {
-            return b.classList.contains('bg-secondary') && (b.classList.contains('text-foreground') || !b.classList.contains('bg-transparent'));
-          });
+          // 1b. 检查当前活跃 Tab 按钮（优先 2.43.1 的 aria-current="page"，兼容旧版高亮类）
+          const activeTabBtn = auxPane.querySelector('button[data-tab-id][aria-current="page"], [role="tab"][aria-selected="true"]') ||
+            Array.from(auxPane.querySelectorAll('button')).find(b => {
+              return b.classList.contains('bg-secondary') && (b.classList.contains('text-foreground') || !b.classList.contains('bg-transparent'));
+            });
           if (activeTabBtn) {
             const tabId = activeTabBtn.getAttribute('data-tab-id');
-            if (tabId && tabId.startsWith('artifact__')) {
-              return parseArtifactUri(tabId.slice('artifact__'.length));
+            if (tabId) {
+              if (tabId.startsWith('artifact__')) {
+                return parseArtifactUri(tabId.slice('artifact__'.length));
+              }
+              return null;
             }
             const title = activeTabBtn.getAttribute('title') || activeTabBtn.innerText?.trim();
             if (title) {
@@ -5157,17 +5264,17 @@
       }
 
       function triggerNativeQuote(selectedText) {
-        // 1. 优先精确匹配原生 Quote 按钮 (即使被样式隐藏，仍留在 DOM 中且 React handler 仍绑定)
-        let quoteBtn = document.querySelector('button[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], [data-testid="selection-quote-button"]');
+        // 1. 优先精确匹配原生 Quote / HTML 预览 Add to Chat 按钮 (即使被样式隐藏，仍留在 DOM 中且 React handler 仍绑定)
+        let quoteBtn = document.querySelector('button[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], [data-testid="html-selection-add-to-chat"], [data-testid="selection-quote-button"]');
         if (!quoteBtn) {
           const blockedNodes = document.querySelectorAll('.selection-popup, .selection-quote-popup, [data-agy-block-quote="true"], .agy-hide-quote-item');
           for (const node of blockedNodes) {
-            const btn = node.matches('button, [role="button"]') ? node : node.querySelector('button[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], button, [role="button"]');
+            const btn = node.matches('button, [role="button"]') ? node : node.querySelector('button[data-testid="selection-quote-button"], [data-testid="selection-popup-quote-button"], [data-testid="html-selection-add-to-chat"], button, [role="button"]');
             if (btn) {
               const text = (btn.textContent || '').trim();
               const aria = (btn.getAttribute('aria-label') || '').trim();
               const testid = (btn.getAttribute('data-testid') || '').trim();
-              if (/^(Quote|引用)(\b|\s|$)/i.test(text) || /^(Quote|引用)(\b|\s|$)/i.test(aria) || /selection.*quote/i.test(testid)) {
+              if (/^(Quote|引用|Add to Chat|添加到聊天|加入對話)(?:\s|$|[（(])/i.test(text) || /^(Quote|引用|Add to Chat|添加到聊天|加入對話)(?:\s|$|[（(])/i.test(aria) || /(?:selection.*quote|html-selection-add-to-chat)/i.test(testid)) {
                 quoteBtn = btn;
                 break;
               }
@@ -5219,7 +5326,7 @@
               const text = (btn.textContent || '').trim();
               const aria = (btn.getAttribute('aria-label') || '').trim();
               const testid = (btn.getAttribute('data-testid') || '').trim();
-              if (/^(Comment|评论|評論)(\b|\s|$)/i.test(text) || /^(Comment|评论|評論)(\b|\s|$)/i.test(aria) || /selection.*comment/i.test(testid)) {
+              if (/^(Comment|评论|評論)(?:\s|$|[（(])/i.test(text) || /^(Comment|评论|評論)(?:\s|$|[（(])/i.test(aria) || /selection.*comment/i.test(testid)) {
                 commentBtn = btn;
                 break;
               }
@@ -5264,7 +5371,10 @@
       // 5. 区域判定与上下文嗅探
       function isRightSidebar(target) {
         if (!target) return false;
-        if (target.closest('.monaco-editor, #artifact-container, [data-panel-id*="artifact" i], [data-panel-id*="right" i], [data-testid*="artifact" i], .artifact-view')) {
+        if (target.closest('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]')) {
+          return false;
+        }
+        if (target.closest('.monaco-editor, #artifact-container, [data-panel-id*="artifact" i], [data-panel-id*="right" i], [data-testid*="artifact" i], [data-testid="artifact-view"], [data-aux-pane-open="true"], .artifact-view')) {
           return true;
         }
         const chatContainer = getChatScrollContainer();
@@ -5455,7 +5565,7 @@
 
         // 3. 检查是否在已打开的 Artifact Viewer 头部 (Header/Tab) 或内部空白/容器区域 (非代码块)
         const artifactHeader = target.closest('[aria-label="Artifact Viewer header"], [data-testid="artifact-viewer-header"]');
-        const inArtifactViewer = target.closest('[aria-label="Artifact Viewer"], [role="region"][aria-label="Artifact Viewer"], #artifact-container, .artifact-view, [data-testid="artifact-view"]');
+        const inArtifactViewer = target.closest('[data-testid="artifact-view"], [data-aux-pane-open="true"], [aria-label="Artifact Viewer"], [role="region"][aria-label="Artifact Viewer"], #artifact-container, .artifact-view');
         const isCodeElement = !!target.closest('pre, code, .monaco-editor');
 
         if (artifactHeader || (inArtifactViewer && !isCodeElement)) {
@@ -5463,7 +5573,9 @@
           if (activePath) {
             const header = document.querySelector('[aria-label="Artifact Viewer header"], [data-testid="artifact-viewer-header"]');
             const titleEl = header?.querySelector('.text-sm.truncate, [class*="truncate"]');
-            const title = (titleEl?.innerText || header?.innerText || '').split('\n')[0].trim() || 'artifact';
+            const activeTabBtn = document.querySelector('[data-aux-pane-open="true"] button[data-tab-id][aria-current="page"]');
+            const tabTitle = activeTabBtn?.getAttribute('title') || activeTabBtn?.textContent?.trim() || '';
+            const title = (titleEl?.innerText || header?.innerText || '').split('\n')[0].trim() || tabTitle || 'artifact';
             return {
               card: artifactHeader || inArtifactViewer,
               filename: title,
@@ -5671,7 +5783,8 @@
         if (!toolbar && !turnEl) return null;
 
         const copyBtn = toolbar?.querySelector('button[aria-label="Copy"], button[aria-label="Copied"], button[data-tooltip-id*="copy-"]:not([data-tooltip-id*="copy-user-message"]):not([data-tooltip-id*="copy-code"])');
-        const forkBtn = toolbar?.querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+        const forkBtn = toolbar?.querySelector('button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]') ||
+                        turnEl?.querySelector('[data-testid="cascade-system-message-toolbar"] button[data-tooltip-id^="fork-"]');
 
         let markdownText = '';
         try {
@@ -5726,7 +5839,7 @@
 
         if (targetRow) {
           try { targetRow.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch (e) {}
-          const moreBtn = targetRow.querySelector('button[aria-label="More options"]');
+          const moreBtn = targetRow.querySelector('button[data-testid="conversation-kebab"], button[aria-label="More options"]');
           if (moreBtn) {
             moreBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
             moreBtn.click();
@@ -5830,16 +5943,16 @@
               enableSystemForkingFeature();
               let btn = aiTurn.forkBtn;
               if (!btn && aiTurn.toolbar) {
-                btn = aiTurn.toolbar.querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+                btn = aiTurn.toolbar.querySelector('button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]');
               }
               if (!btn && aiTurn.turnEl) {
-                btn = aiTurn.turnEl.querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+                btn = aiTurn.turnEl.querySelector('[data-testid="cascade-system-message-toolbar"] button[data-tooltip-id^="fork-"], button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]');
               }
               if (btn) {
                 executeForkAction(btn, 1, getCurrentConversationTitle());
               } else {
                 setTimeout(() => {
-                  const retryBtn = (aiTurn.toolbar || aiTurn.turnEl || document).querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+                  const retryBtn = (aiTurn.toolbar || aiTurn.turnEl || document).querySelector('[data-testid="cascade-system-message-toolbar"] button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]');
                   if (retryBtn) {
                     executeForkAction(retryBtn, 1, getCurrentConversationTitle());
                   } else {
@@ -5858,16 +5971,16 @@
                 enableSystemForkingFeature();
                 let btn = aiTurn.forkBtn;
                 if (!btn && aiTurn.toolbar) {
-                  btn = aiTurn.toolbar.querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+                  btn = aiTurn.toolbar.querySelector('button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]');
                 }
                 if (!btn && aiTurn.turnEl) {
-                  btn = aiTurn.turnEl.querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+                  btn = aiTurn.turnEl.querySelector('[data-testid="cascade-system-message-toolbar"] button[data-tooltip-id^="fork-"], button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]');
                 }
                 if (btn) {
                   executeForkAction(btn, 2, getCurrentConversationTitle());
                 } else {
                   setTimeout(() => {
-                    const retryBtn = (aiTurn.toolbar || aiTurn.turnEl || document).querySelector('button[aria-label="Fork Conversation"], button[data-tooltip-id*="fork-"]');
+                    const retryBtn = (aiTurn.toolbar || aiTurn.turnEl || document).querySelector('[data-testid="cascade-system-message-toolbar"] button[data-tooltip-id^="fork-"], button[aria-label="Fork Conversation"]');
                     if (retryBtn) {
                       executeForkAction(retryBtn, 2, getCurrentConversationTitle());
                     } else {
@@ -6148,7 +6261,7 @@
         // ------------------ 原有侧边栏会话与项目右键（高优先级保留） ------------------
         const convoRow = e.target?.closest?.('[data-testid="conversation-row-sidebar"]');
         if (convoRow) {
-          const btn = convoRow.querySelector('button[aria-label="More options"]');
+          const btn = convoRow.querySelector('button[data-testid="conversation-kebab"], button[aria-label="More options"]');
           if (btn) {
             e.preventDefault();
             e.stopPropagation();
@@ -6170,8 +6283,8 @@
 
         const projectCard = e.target?.closest?.('button[data-project-card="true"], .group\\/header');
         if (projectCard) {
-          const container = projectCard.closest('.group\\/header') || projectCard.parentElement?.parentElement;
-          const btn = container?.querySelector('button[aria-label="Project options"]');
+          const container = projectCard.closest('[data-testid="project-header-container"], .group\\/header') || projectCard.parentElement?.parentElement;
+          const btn = container?.querySelector('button[aria-label="Project options"], [data-testid="project-header-actions"] button[aria-haspopup="menu"], [data-testid="project-header-actions"] button:not(.agy-quick-archive-btn):last-of-type');
           if (btn) {
             e.preventDefault();
             e.stopPropagation();
@@ -6218,7 +6331,7 @@
           const isSidebarHeader = !!e.target?.closest?.(
             '[data-testid="section-header"], [data-title="Workspaces"], [data-title="Projects"], [data-title="Conversations"], button[aria-label="Display Options"], button[aria-label*="project" i], button[aria-label*="workspace" i], button[aria-label*="folder" i]'
           );
-          const hasProjectOptions = !!(projectCard?.closest('.group\\/header') || projectCard?.parentElement?.parentElement)?.querySelector('button[aria-label="Project options"]');
+          const hasProjectOptions = !!(projectCard?.closest('[data-testid="project-header-container"], .group\\/header') || projectCard?.parentElement?.parentElement)?.querySelector('button[aria-label="Project options"], [data-testid="project-header-actions"] button:not(.agy-quick-archive-btn)');
           const isRealProjectCard = projectCard && hasProjectOptions;
           const inLeftSidebar = isSidebarHeader || (
             !isRightSidebar(e.target) &&
@@ -6444,7 +6557,7 @@
           e.stopPropagation();
           const items = [];
           // 如果该代码块位于已打开的 Artifact Viewer 或右侧栏中，优先补充 Open, Reveal in Explorer 与纯所在目录 Copy Path
-          const inArtifactViewer = target.closest('[aria-label="Artifact Viewer"], [role="region"][aria-label="Artifact Viewer"], #artifact-container, .artifact-view, [data-aux-pane-open="true"]') || isRightSidebar(target);
+          const inArtifactViewer = target.closest('[data-testid="artifact-view"], [data-aux-pane-open="true"], [aria-label="Artifact Viewer"], [role="region"][aria-label="Artifact Viewer"], #artifact-container, .artifact-view') || isRightSidebar(target);
           if (inArtifactViewer) {
             const activePath = getActiveArtifactPath(target);
             if (activePath) {
@@ -6456,7 +6569,7 @@
               }});
             }
           }
-          const nativeCopyCodeBtn = target.closest('pre, code, .code-block, .monaco-editor')?.querySelector?.('button[aria-label="Copy code"]');
+          const nativeCopyCodeBtn = target.closest('pre, code, .code-block, .monaco-editor')?.querySelector?.('button[data-tooltip-id*="copy" i], button[aria-label="Copy code"]');
           items.push({
             label: 'Copy Code', icon: 'code', action: () => {
               if (nativeCopyCodeBtn) {
@@ -6649,6 +6762,7 @@
 
       let activeRestoringConvoId = null;
       let activeRestoringTarget = null;
+      let hasRestoredTargetOnce = false;
       let observedContainer = null;
       let restorationTimeoutId = null;
 
@@ -6750,26 +6864,52 @@
 
       function syncFiberAutoScrollDisabled(container) {
         if (!container) return;
+        const isRefOf = (val, type) => (
+          val && typeof val === 'object' &&
+          Object.prototype.hasOwnProperty.call(val, 'current') &&
+          typeof val.current === type
+        );
         try {
           const k = Object.keys(container).find(key => key.startsWith('__reactFiber$'));
           let cur = container[k];
           while (cur) {
             let hook = cur.memoizedState;
+            const hookList = [];
+            let sawContainerRef = false;
             while (hook) {
+              hookList.push(hook);
               if (hook.memoizedState?.current === container) {
-                // 安全校验 hook.next.next 是否确实是包含 boolean current 的 RefObject (shouldAutoScroll)
+                sawContainerRef = true;
+                // 兼容旧版 YO 布局：offset +2 为 shouldAutoScroll (boolean ref)，offset +4 为 lastScrollTop (number ref)
                 const hRef = hook.next?.next?.memoizedState;
-                if (hRef && typeof hRef === 'object' && Object.prototype.hasOwnProperty.call(hRef, 'current') && typeof hRef.current === 'boolean') {
-                  hRef.current = false;
-                }
-                // 安全校验 hook.next.next.next.next 是否确实是包含 number current 的 RefObject (lastScrollTop)
                 const lRef = hook.next?.next?.next?.next?.memoizedState;
-                if (lRef && typeof lRef === 'object' && Object.prototype.hasOwnProperty.call(lRef, 'current') && typeof lRef.current === 'number') {
+                if (isRefOf(hRef, 'boolean') && isRefOf(lRef, 'number')) {
+                  hRef.current = false;
                   lRef.current = container.scrollTop;
+                  return;
                 }
-                return;
+                // 注意：此处不再无条件 return，因为 2.43.1 在 YO 前插入了 V4b，首个命中不是 YO
               }
               hook = hook.next;
+            }
+            // 2.43.1 特征扫描：在包含 container ref 的同一个 Fiber hook 链中，定位相邻的 boolean ref (YO.x) + number ref (YO.y)
+            if (sawContainerRef && hookList.length > 0) {
+              for (let i = 0; i < hookList.length - 1; i++) {
+                const boolRef = hookList[i]?.memoizedState;
+                if (!isRefOf(boolRef, 'boolean')) continue;
+                const next1 = hookList[i + 1]?.memoizedState;
+                const next2 = hookList[i + 2]?.memoizedState;
+                if (isRefOf(next1, 'number')) {
+                  boolRef.current = false;
+                  next1.current = container.scrollTop;
+                  return;
+                }
+                if (isRefOf(next2, 'number')) {
+                  boolRef.current = false;
+                  next2.current = container.scrollTop;
+                  return;
+                }
+              }
             }
             cur = cur.return;
           }
@@ -6777,7 +6917,7 @@
       }
 
       function applyRestoration() {
-        if (!activeRestoringConvoId || !activeRestoringTarget) return;
+        if (!activeRestoringConvoId || !activeRestoringTarget || isUserInteracting) return;
 
         const container = getChatScrollContainer();
         if (!container || container.clientHeight <= 0) return;
@@ -6788,24 +6928,25 @@
         }
 
         ensureObserver(container);
-        syncFiberAutoScrollDisabled(container);
 
         const desiredScrollTop = activeRestoringTarget.scrollTop;
         if (typeof desiredScrollTop !== 'number' || isNaN(desiredScrollTop)) return;
 
         const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
 
-        // 如果内容高度已足够滚到目标位置
+        // 如果内容高度已足够滚到目标位置：仅在偏差明显时执行一次精准恢复，避免与原生 V4b scrollPersistence 无谓死磕
         if (maxScroll >= desiredScrollTop - 20) {
           const clampedTop = Math.max(0, Math.min(desiredScrollTop, maxScroll));
-          if (Math.abs(container.scrollTop - clampedTop) > 1) {
-            container.scrollTop = clampedTop;
-          }
-          syncFiberAutoScrollDisabled(container);
-        } else {
-          // 内容仍在异步加载追加中，暂时推到当前可滚动的底部，但不结束恢复
-          if (maxScroll > 0 && container.scrollTop < maxScroll) {
-            container.scrollTop = maxScroll;
+          if (!hasRestoredTargetOnce) {
+            hasRestoredTargetOnce = true;
+            if (Math.abs(container.scrollTop - clampedTop) > 12) {
+              syncFiberAutoScrollDisabled(container);
+              isInternalEnhancerScroll = true;
+              container.scrollTop = clampedTop;
+              syncFiberAutoScrollDisabled(container);
+              setTimeout(() => { isInternalEnhancerScroll = false; }, 60);
+            }
+            endRestoration('single precise restore completed');
           }
         }
       }
@@ -6818,6 +6959,7 @@
 
         activeRestoringConvoId = convoId;
         activeRestoringTarget = saved;
+        hasRestoredTargetOnce = false;
 
         const container = getChatScrollContainer();
         if (container) {
@@ -6830,7 +6972,7 @@
         const checkDelays = [15, 40, 80, 140, 220, 340, 500, 750, 1100, 1600, 2300, 3200, 4500];
         checkDelays.forEach(ms => {
           addTimeout(() => {
-            if (activeRestoringConvoId === convoId) {
+            if (activeRestoringConvoId === convoId && !hasRestoredTargetOnce) {
               applyRestoration();
             }
           }, ms);
@@ -7018,6 +7160,18 @@
 
       const STORAGE_KEY = 'agy_convo_unread_states';
       const unreadConvosMap = new Map();
+      const enhancerClearedUnreadIds = new Set();
+
+      function isNativeMarkedUnread(convoId) {
+        if (!convoId) return false;
+        try {
+          const tsp = getTSP();
+          const summary = tsp?.getState?.()?.summaries?.[convoId];
+          return !!summary?.annotations?.markedAsUnread;
+        } catch (e) {
+          return false;
+        }
+      }
 
       function loadUnreadStates() {
         try {
@@ -7153,6 +7307,7 @@
 
       function markConvoAsUnread(convoId, reason) {
         if (!convoId) return;
+        enhancerClearedUnreadIds.delete(convoId);
         if (!unreadConvosMap.has(convoId)) {
           unreadConvosMap.set(convoId, { unread: true, timestamp: Date.now() });
           saveUnreadStates();
@@ -7168,6 +7323,7 @@
 
       function markConvoAsSeen(convoId, reason) {
         if (!convoId) return;
+        enhancerClearedUnreadIds.add(convoId);
         if (unreadConvosMap.has(convoId)) {
           unreadConvosMap.delete(convoId);
           saveUnreadStates();
@@ -7364,7 +7520,7 @@
 
       // 仅获取主聊天区/输入框内的停止按钮，绝不匹配侧边栏行内的按钮！
       function getActiveChatStopButton() {
-        const btns = document.querySelectorAll('button[data-testid="stop-button"], button[aria-label*="Stop execution"], button[aria-label*="Stop Task"]');
+        const btns = document.querySelectorAll('button.agy-stop-button, button[data-testid="stop-button"], button[aria-label*="Stop execution"], button[aria-label*="Stop Task"]');
         for (const btn of btns) {
           if (!btn.closest('[data-testid="conversation-row-sidebar"]')) {
             return btn;
@@ -7394,7 +7550,7 @@
 
           // 1. 生成中状态检测 (spinner 或 stopBtn)
           const hasSpinner = !!row.querySelector('[data-testid="status-loading-spinner"]');
-          const hasStopBtn = !!row.querySelector('button[aria-label*="Stop execution"], button[aria-label*="Stop Task"]');
+          const hasStopBtn = !!row.querySelector('button.agy-stop-button, button[aria-label*="Stop execution"], button[aria-label*="Stop Task"]');
           if (hasSpinner || hasStopBtn) {
             rowGeneratingIds.add(id);
           }
@@ -7429,9 +7585,15 @@
               }
             }
           } else {
-            // 已读状态：彻底消除插件点，若有残留原生点也一并隐藏
+            // 已读状态：移除增强器徽标；仅在增强器曾显式标为已读且非原生 Mark as Unread 时隐藏原生红点，避免覆盖原生语义
             if (badge) badge.remove();
-            if (nativeDot) nativeDot.style.setProperty('display', 'none', 'important');
+            if (nativeDot) {
+              if (enhancerClearedUnreadIds.has(id) && !isNativeMarkedUnread(id)) {
+                nativeDot.style.setProperty('display', 'none', 'important');
+              } else {
+                nativeDot.style.removeProperty('display');
+              }
+            }
           }
         });
 
@@ -7563,9 +7725,12 @@
           [data-testid="selection-comment-button"],
           button[data-testid="selection-btw-button"],
           [data-testid="selection-btw-button"],
+          [data-testid="selection-code-search-button"],
           [data-testid="html-selection-add-to-chat"],
           [data-testid="html-selection-comment"],
           [data-testid="webview-picked-element-actions"],
+          [data-testid="webview-picked-element-add-to-chat"],
+          [data-testid="webview-picked-element-comment"],
           [data-agy-block-quote="true"] {
             display: none !important;
             opacity: 0 !important;
@@ -7591,12 +7756,15 @@
         '[data-testid="selection-comment-button"]',
         'button[data-testid="selection-btw-button"]',
         '[data-testid="selection-btw-button"]',
+        '[data-testid="selection-code-search-button"]',
         '[data-testid="html-selection-add-to-chat"]',
         '[data-testid="html-selection-comment"]',
-        '[data-testid="webview-picked-element-actions"]'
+        '[data-testid="webview-picked-element-actions"]',
+        '[data-testid="webview-picked-element-add-to-chat"]',
+        '[data-testid="webview-picked-element-comment"]'
       ].join(', ');
 
-      const FLOATING_CONTAINER_SELECTOR = '.selection-popup, .selection-quote-popup, [data-radix-popper-content-wrapper], [data-base-ui-popup], [data-testid="webview-picked-element-actions"]';
+      const FLOATING_CONTAINER_SELECTOR = '.selection-popup, .selection-quote-popup, [data-testid="webview-picked-element-actions"]';
 
       function hasNonEmptySelection() {
         try {
@@ -7649,28 +7817,30 @@
             testid === 'selection-popup-quote-button' ||
             testid === 'selection-comment-button' ||
             testid === 'selection-btw-button' ||
+            testid === 'selection-code-search-button' ||
             testid === 'html-selection-add-to-chat' ||
             testid === 'html-selection-comment' ||
             testid === 'webview-picked-element-actions' ||
+            testid === 'webview-picked-element-add-to-chat' ||
             testid === 'webview-picked-element-comment' ||
-            /^selection.*(quote|comment|btw)/i.test(testid)) {
+            /^selection.*(quote|comment|btw|code-search)/i.test(testid)) {
           return true;
         }
 
-        // 3. 文本/标签兜底：仅在存在非空选区且处于悬浮气泡容器/fixed/absolute 定位时匹配，避免误隐藏正常 UI 按钮
-        if (!hasNonEmptySelection() || !isInFloatingPopup(el)) return false;
+        // 3. 文本/标签兜底：严格限定在真实选区浮条容器内，避免误隐藏普通菜单或工具栏按钮
+        if (!hasNonEmptySelection() || !el.closest?.(FLOATING_CONTAINER_SELECTOR)) return false;
         if (!el.matches?.('button, [role="button"], [role="tooltip"]')) return false;
 
         const ariaLabel = (el.getAttribute?.('aria-label') || '').trim();
         const title = (el.getAttribute?.('title') || '').trim();
-        if (/^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(\b|\s|$)/i.test(ariaLabel) ||
-            /^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(\b|\s|$)/i.test(title)) {
+        if (/^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(?:\s|$|[（(])/i.test(ariaLabel) ||
+            /^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(?:\s|$|[（(])/i.test(title)) {
           return true;
         }
 
         const text = (el.textContent || '').trim().replace(/\s+/g, ' ');
         if (text.length > 0 && text.length <= 30) {
-          if (/^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(\b|\s|$)/i.test(text)) return true;
+          if (/^(Quote|引用|Comment|评论|評論|Side Question|问问题|問問題)(?:\s|$|[（(])/i.test(text)) return true;
         }
 
         return false;
@@ -7701,8 +7871,7 @@
               curr.classList?.contains('selection-quote-popup') ||
               curr.getAttribute?.('data-testid') === 'webview-picked-element-actions' ||
               role === 'tooltip' ||
-              curr.hasAttribute?.('data-radix-popper-content-wrapper') ||
-              curr.hasAttribute?.('data-base-ui-popup')) {
+              curr.hasAttribute?.('data-radix-popper-content-wrapper')) {
             container = curr;
             break;
           }
@@ -7727,7 +7896,7 @@
           return;
         }
 
-        const candidates = node.querySelectorAll?.(`${EXACT_POPUP_SELECTOR}, [data-radix-popper-content-wrapper] button, [data-base-ui-popup] button, [role="tooltip"]`);
+        const candidates = node.querySelectorAll?.(`${EXACT_POPUP_SELECTOR}, .selection-popup button, .selection-quote-popup button, [data-testid="webview-picked-element-actions"] button, [data-radix-popper-content-wrapper] button, [role="tooltip"]`);
         if (candidates && candidates.length > 0) {
           for (const cand of candidates) {
             if (isBlockedPopupTarget(cand)) {
@@ -7738,7 +7907,7 @@
       }
 
       function scanAndBlockAllCandidates() {
-        const candidates = document.querySelectorAll?.(`${EXACT_POPUP_SELECTOR}, [data-radix-popper-content-wrapper] button, [data-base-ui-popup] button, [role="tooltip"]`);
+        const candidates = document.querySelectorAll?.(`${EXACT_POPUP_SELECTOR}, .selection-popup button, .selection-quote-popup button, [data-testid="webview-picked-element-actions"] button, [data-radix-popper-content-wrapper] button, [role="tooltip"]`);
         if (candidates && candidates.length > 0) {
           for (const cand of candidates) {
             if (isBlockedPopupTarget(cand)) {
@@ -7795,7 +7964,8 @@
         styleEl = document.createElement('style');
         styleEl.id = styleId;
         styleEl.textContent = `
-          /* 彻底屏蔽官方聊天框上方居中向下滚动圆钮 */
+          /* 彻底屏蔽官方聊天框上方居中向下滚动圆钮（含非英文界面 .agy-scroll-bottom） */
+          .agy-scroll-bottom:not(.top-4),
           button[aria-label="Scroll to Bottom"],
           .relative.h-full.w-full > button.bottom-4.left-1\\/2.rounded-full,
           button.bottom-4.left-1\\/2.rounded-full:has(svg),
@@ -8047,7 +8217,7 @@
 
         // 2.1 优先从顶部工程选择器按钮嗅探（在新建会话或切换工程后，页面上方有如 📁 SonixType ˅ 按钮）
         if (projects.length > 0) {
-          const topCandidates = Array.from(document.querySelectorAll('button, div[role="button"], [role="menuitem"], [role="option"], [data-radix-collection-item]'));
+          const topCandidates = Array.from(document.querySelectorAll('button, div[role="button"], [role="menuitem"], [role="option"]'));
           for (const btn of topCandidates) {
             const txt = (btn.textContent || '').trim();
             if (!txt) continue;
@@ -8101,9 +8271,11 @@
       // 3. 解析工作树/分支项信息
       extractWorktreeInfo = function (itemEl) {
         if (!itemEl) return null;
-        let branchName = itemEl.getAttribute('data-agy-branch-name') || '';
+        let branchName = itemEl.getAttribute('data-worktree-name') || itemEl.getAttribute('data-agy-branch-name') || '';
         let folderUri = itemEl.getAttribute('data-agy-folder-uri') || '';
-        let isBranchOption = itemEl.getAttribute('data-testid') === 'branch-option' || itemEl.hasAttribute('data-agy-branch-item');
+        let isBranchOption = itemEl.getAttribute('data-testid') === 'branch-option' ||
+                               itemEl.getAttribute('data-testid') === 'jj-previous-worktree-option' ||
+                               itemEl.hasAttribute('data-agy-branch-item');
 
         // 3.1 从 React Fiber 提取属性
         try {
@@ -8361,19 +8533,20 @@
       // 6. 动态嗅探工作树/分支右键目标
       resolveWorktreeOrBranchTarget = function (target) {
         if (!target || target.nodeType !== Node.ELEMENT_NODE) return null;
-        // 6.1 已被标记的元素
-        const marked = target.closest('[data-agy-worktree-item="true"], [data-agy-branch-item="true"], [data-testid="branch-option"]');
+        // 6.1 已被标记的元素或 2.43.1 精确选项 testid
+        const marked = target.closest('[data-agy-worktree-item="true"], [data-agy-branch-item="true"], [data-testid="branch-option"], [data-testid="jj-previous-worktree-option"]');
         if (marked) return marked;
 
-        // 6.2 检查是否在 Previous Worktrees / Search past worktrees / Workspaces 等弹窗列表中（兼容 Base UI 与旧 Radix）
-        const WORKTREE_POPOVER_SELECTOR = '[data-radix-popper-content-wrapper], [data-radix-menu-content], [data-base-ui-popup], [data-popup-open], [data-open], [role="menu"], [role="listbox"], [role="dialog"], [cmdk-root], div.w-80';
+        // 6.2 检查是否在 2.43.1 环境/工作树/分支弹窗列表中
+        const WORKTREE_POPOVER_SELECTOR = '[data-testid="environment-selector-menu"], [data-testid="jj-worktree-menu"], [data-testid="jj-previous-worktrees-menu"], .agy-overlay[role="menu"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
         const popover = target.closest(WORKTREE_POPOVER_SELECTOR);
         if (popover) {
-          const item = target.closest('[cmdk-item], button, [role="option"], [role="menuitem"], div.cursor-pointer, .flex.flex-col');
+          const item = target.closest('[data-testid="branch-option"], [data-testid="jj-previous-worktree-option"], button, [role="option"], [role="menuitem"], div.cursor-pointer, .flex.flex-col');
           if (item && popover.contains(item)) {
             const popoverText = popover.textContent || '';
             const itemText = item.textContent || '';
-            const isWorktreePopover = !!popover.querySelector('[data-agy-worktree-item], [data-agy-branch-item], input[placeholder*="worktree"], input[placeholder*="Search past"]') ||
+            const isWorktreePopover = popover.matches('[data-testid="environment-selector-menu"], [data-testid="jj-worktree-menu"], [data-testid="jj-previous-worktrees-menu"]') ||
+              !!popover.querySelector('[data-testid="branch-search"], [data-testid="branch-option"], [data-testid="jj-previous-worktree-option"], [data-agy-worktree-item], [data-agy-branch-item], input[placeholder*="worktree" i], input[placeholder*="Search past" i]') ||
               /Previous Worktrees|Past Worktrees|Workspaces|Select branch|Branches|Search past worktrees/i.test(popoverText);
             if (isWorktreePopover && !item.classList.contains('border-t') && !/No previous worktrees|Loading|No environments|Create new branch/i.test(itemText)) {
               return item;
@@ -8381,8 +8554,8 @@
           }
         }
 
-        // 6.3 页面顶部或输入框上方的新版分支栏按钮
-        const topBranchBtn = target.closest('button[data-testid*="branch"], button[data-testid*="worktree"], [data-testid="current-branch-badge"]');
+        // 6.3 页面顶部或输入框上方的新版分支栏/环境选择器触发按钮
+        const topBranchBtn = target.closest('[data-testid="branch-pill-trigger"], [data-testid="environment-selector-trigger"], [data-testid="jj-worktree-selector-trigger"], button[data-testid*="branch"], button[data-testid*="worktree"], [data-testid="current-branch-badge"]');
         if (topBranchBtn) return topBranchBtn;
 
         return null;
@@ -8390,20 +8563,66 @@
 
       // 7. DOM 扫描与悬停垃圾桶图标注入
       function scanAndEnhanceWorktreeDropdowns() {
-        const popovers = Array.from(document.querySelectorAll('[data-radix-popper-content-wrapper], [data-radix-menu-content], [data-base-ui-popup], [data-popup-open], [data-open], [role="menu"], [role="listbox"], [role="dialog"], [cmdk-root], div.w-80'));
+        const popovers = Array.from(document.querySelectorAll('[data-testid="environment-selector-menu"], [data-testid="jj-worktree-menu"], [data-testid="jj-previous-worktrees-menu"], .agy-overlay[role="menu"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]'));
         
         for (const popover of popovers) {
           const popoverText = popover.textContent || '';
-          const hasSearchInput = !!popover.querySelector('input[placeholder*="Search past worktrees"], input[placeholder*="worktree"], [cmdk-input]');
-          const isWorktreeContainer = hasSearchInput || /Previous Worktrees|Past Worktrees|Workspaces|Select branch|Branches|Search past worktrees/i.test(popoverText);
+          const isExplicitWorktreeMenu = popover.matches('[data-testid="environment-selector-menu"], [data-testid="jj-worktree-menu"], [data-testid="jj-previous-worktrees-menu"]');
+          const isJjRootMenu = popover.matches('[data-testid="jj-worktree-menu"]');
+          const hasSearchInput = !!popover.querySelector('[data-testid="branch-search"], input[placeholder*="worktree" i], input[placeholder*="Search past" i]');
+          const hasWorktreeOptions = !!popover.querySelector('[data-testid="branch-option"], [data-testid="jj-previous-worktree-option"]');
+          const isWorktreeContainer = isExplicitWorktreeMenu || hasWorktreeOptions || hasSearchInput || /Previous Worktrees|Past Worktrees|Workspaces|Select branch|Branches|Search past worktrees/i.test(popoverText);
 
           if (!isWorktreeContainer) continue;
 
-          // 7.1 位置 1：经典 Previous Worktrees / Workspaces 列表项
+          // 7.1 位置 1：经典 Previous Worktrees / Workspaces 列表项（兼容非英文：environment-selector-menu 内无英文标题时直接定位分隔线/搜索框后列表项）
           const headers = Array.from(popover.querySelectorAll('*')).filter(el => {
             const t = (el.textContent || '').trim();
             return (t === 'Previous Worktrees' || t === 'Past Worktrees' || t === 'Workspaces') && el.children.length === 0;
           });
+
+          const injectWorktreeTrash = (item) => {
+            if (!item || item.classList.contains('agy-wt-hover-trash') || item.closest('.agy-wt-hover-trash')) return;
+            if (item.parentElement?.closest('[data-agy-worktree-item="true"], [data-agy-branch-item="true"]')) return;
+            if (item.tagName === 'INPUT' || item.querySelector('input')) return;
+            const itemText = (item.textContent || '').trim();
+            if (item.classList.contains('border-t') || !itemText || /No previous worktrees|Loading worktrees|Loading|No environments|Create new branch|Search past worktrees/i.test(itemText)) {
+              return;
+            }
+            const info = extractWorktreeInfo(item);
+            if (!info || !info.branchName) return;
+
+            item.setAttribute('data-agy-worktree-item', 'true');
+            item.setAttribute('data-agy-branch-name', info.branchName);
+            if (info.folderUri) item.setAttribute('data-agy-folder-uri', info.folderUri);
+            item.style.setProperty('position', 'relative', 'important');
+            item.style.setProperty('padding-right', '34px', 'important');
+
+            if (!item.querySelector('.agy-wt-hover-trash')) {
+              const trashBtn = document.createElement('button');
+              trashBtn.className = 'agy-wt-hover-trash';
+              trashBtn.type = 'button';
+              trashBtn.title = `Delete worktree and branch: ${info.branchName}`;
+              trashBtn.innerHTML = `
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  <line x1="10" y1="11" x2="10" y2="17"></line>
+                  <line x1="14" y1="11" x2="14" y2="17"></line>
+                </svg>
+              `;
+
+              trashBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation?.();
+                const latestInfo = extractWorktreeInfo(item);
+                executePurge(latestInfo, item);
+              });
+
+              item.appendChild(trashBtn);
+            }
+          };
 
           for (const header of headers) {
             let parent = header.parentElement;
@@ -8414,102 +8633,26 @@
 
             const worktreeItems = siblings.slice(headerIdx + 1);
             for (const item of worktreeItems) {
-              const itemText = item.textContent || '';
-              if (item.classList.contains('border-t') || itemText.includes('No previous worktrees') || itemText.includes('Loading worktrees') || itemText.includes('No environments')) {
-                continue;
-              }
-
-              item.setAttribute('data-agy-worktree-item', 'true');
-              item.style.setProperty('position', 'relative', 'important');
-              item.style.setProperty('padding-right', '34px', 'important');
-
-              if (!item.querySelector('.agy-wt-hover-trash')) {
-                const info = extractWorktreeInfo(item);
-                if (info?.branchName) {
-                  item.setAttribute('data-agy-branch-name', info.branchName);
-                }
-                if (info?.folderUri) {
-                  item.setAttribute('data-agy-folder-uri', info.folderUri);
-                }
-
-                const trashBtn = document.createElement('button');
-                trashBtn.className = 'agy-wt-hover-trash';
-                trashBtn.type = 'button';
-                trashBtn.title = 'Delete Worktree & Branch';
-                trashBtn.innerHTML = `
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    <line x1="10" y1="11" x2="10" y2="17"></line>
-                    <line x1="14" y1="11" x2="14" y2="17"></line>
-                  </svg>
-                `;
-
-                trashBtn.addEventListener('click', (e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  e.stopImmediatePropagation?.();
-                  const latestInfo = extractWorktreeInfo(item);
-                  executePurge(latestInfo, item);
-                });
-
-                item.appendChild(trashBtn);
-              }
+              injectWorktreeTrash(item);
             }
           }
 
-          // 7.2 位置 2：新版带 "Search past worktrees..." 的搜索弹窗/命令面板列表项（兼容 Base UI 与旧 cmdk/Radix）
-          if (hasSearchInput || popover.querySelector('[cmdk-item], [cmdk-list], [role="option"], [role="menuitem"]')) {
-            const cmdkItems = Array.from(popover.querySelectorAll('[cmdk-item], [role="option"], [role="menuitem"], [data-radix-collection-item], button.w-full, div.cursor-pointer'));
-            for (const item of cmdkItems) {
-              if (item.classList.contains('agy-wt-hover-trash') || item.closest('.agy-wt-hover-trash')) continue;
-              if (item.tagName === 'INPUT' || item.querySelector('input')) continue;
-
-              const itemText = (item.textContent || '').trim();
-              if (/Create new branch|No previous worktrees|Loading|No environments|Search past worktrees/i.test(itemText)) {
-                continue;
-              }
-
-              const info = extractWorktreeInfo(item);
-              if (!info || !info.branchName) continue;
-
-              item.setAttribute('data-agy-worktree-item', 'true');
-              item.setAttribute('data-agy-branch-name', info.branchName);
-              if (info.folderUri) item.setAttribute('data-agy-folder-uri', info.folderUri);
-
-              item.style.setProperty('position', 'relative', 'important');
-              item.style.setProperty('padding-right', '34px', 'important');
-
-              if (!item.querySelector('.agy-wt-hover-trash')) {
-                const trashBtn = document.createElement('button');
-                trashBtn.className = 'agy-wt-hover-trash';
-                trashBtn.type = 'button';
-                trashBtn.title = `Delete worktree and branch: ${info.branchName}`;
-                trashBtn.innerHTML = `
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    <line x1="10" y1="11" x2="10" y2="17"></line>
-                    <line x1="14" y1="11" x2="14" y2="17"></line>
-                  </svg>
-                `;
-
-                trashBtn.addEventListener('click', (e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  e.stopImmediatePropagation?.();
-                  const latestInfo = extractWorktreeInfo(item);
-                  executePurge(latestInfo, item);
-                });
-
-                item.appendChild(trashBtn);
-              }
+          // 7.2 位置 2：2.43.1 环境/工作树菜单与带搜索框的弹窗列表项（无需英文标题；jj-worktree-menu 根菜单跳过普通 menuitem 避免误注）
+          if (isJjRootMenu) {
+            const explicitItems = Array.from(popover.querySelectorAll('[data-testid="branch-option"], [data-testid="jj-previous-worktree-option"]'));
+            for (const item of explicitItems) {
+              injectWorktreeTrash(item);
+            }
+          } else if (isExplicitWorktreeMenu || hasSearchInput || popover.querySelector('[role="option"], [role="menuitem"], [data-testid="branch-option"], [data-testid="jj-previous-worktree-option"]')) {
+            const candidateItems = Array.from(popover.querySelectorAll('[data-testid="branch-option"], [data-testid="jj-previous-worktree-option"], [role="option"], [role="menuitem"], button.w-full, div.cursor-pointer'));
+            for (const item of candidateItems) {
+              injectWorktreeTrash(item);
             }
           }
         }
 
-        // 7.3 位置 3：Select branch 分支下拉框列表项
-        const branchOptions = Array.from(document.querySelectorAll('[data-testid="branch-option"], [role="option"][data-radix-collection-item]'));
+        // 7.3 位置 3：2.43.1 Git 分支与 JJ 历史工作树选项
+        const branchOptions = Array.from(document.querySelectorAll('[data-testid="branch-option"], [data-testid="jj-previous-worktree-option"]'));
         for (const opt of branchOptions) {
           opt.setAttribute('data-agy-branch-item', 'true');
           opt.style.setProperty('position', 'relative', 'important');
@@ -8553,7 +8696,7 @@
       if (worktreeObserver) {
         worktreeObserver.disconnect();
       }
-      const WT_NODE_SELECTOR = '[data-radix-popper-content-wrapper], [data-radix-menu-content], [data-base-ui-popup], [data-popup-open], [data-open], [role="menu"], [role="menuitem"], [role="listbox"], [role="dialog"], [cmdk-root], [data-testid="branch-option"], div.w-80';
+      const WT_NODE_SELECTOR = '[data-testid="environment-selector-menu"], [data-testid="jj-worktree-menu"], [data-testid="jj-previous-worktrees-menu"], [data-testid="branch-option"], [data-testid="jj-previous-worktree-option"], .agy-overlay[role="menu"], [role="menu"], [role="menuitem"], [role="listbox"], [data-radix-popper-content-wrapper]';
       worktreeObserver = new MutationObserver((mutations) => {
         let shouldScan = false;
         for (let i = 0; i < mutations.length; i++) {
@@ -10154,7 +10297,18 @@
             depth++;
             if (f.memoizedProps) {
               const p = f.memoizedProps;
-              const msg = p.message || p.userMessage || p.step?.userMessage || p.step?.text || p.step?.content || p.step?.value?.userMessage;
+              let msg = p.message || p.userMessage || p.step?.userMessage || p.step?.userResponse || p.step?.text || p.step?.content || p.step?.value?.userMessage || p.step?.value?.userResponse;
+              if (!msg && Array.isArray(p.step?.items)) {
+                const parts = [];
+                for (const it of p.step.items) {
+                  if (typeof it === 'string') parts.push(it);
+                  else if (typeof it?.text === 'string') parts.push(it.text);
+                  else if (typeof it?.content === 'string') parts.push(it.content);
+                  else if (typeof it?.item?.text === 'string') parts.push(it.item.text);
+                  else if (typeof it?.value?.text === 'string') parts.push(it.value.text);
+                }
+                if (parts.length > 0) msg = parts.join('\n');
+              }
               if (typeof msg === 'string' && msg.trim() && !markdownText) {
                 markdownText = msg.trim();
               }
@@ -10684,7 +10838,7 @@
       // 极速拦截侧边栏会话切换与新建对话点击（0ms 瞬间清空隐藏，消除 1-2 秒延迟）
       pinClickSwitchHandler = (e) => {
         const convoRow = e.target.closest('[data-testid="conversation-row-sidebar"]');
-        const newChatBtn = e.target.closest('[data-testid="new-conversation-button"], [data-testid="create-new-chat-button"], button[aria-label*="New chat" i], button[aria-label*="New" i], a[href="/"], a[href="/c/new"]');
+        const newChatBtn = e.target.closest('[data-testid="new-conversation-button"], button[aria-label*="New chat" i], button[aria-label*="New" i], a[href="/"], a[href="/c/new"]');
         if (convoRow || newChatBtn) {
           const nextId = convoRow ? convoRow.getAttribute('data-cascade-id') : null;
           handlePinConvoSwitch(nextId);
@@ -10725,6 +10879,11 @@
       // 模块 0：状态指示器保活（若外壳重渲染导致 rightClusterInner 替换则自动重新挂载）
       if (USER_CONFIG.ENABLE_STATUS_INDICATOR !== false && ensureToastMounted) {
         ensureToastMounted();
+      }
+
+      // 模块 0.5：快捷翻页导航按钮位置保活（贴合主聊天滚动容器右内侧）
+      if (USER_CONFIG.ENABLE_NAV_BUTTONS !== false && onHeartbeatNavPosition) {
+        onHeartbeatNavPosition();
       }
 
       // 模块 1：会话滚动位置切换与恢复兜底（每 1000ms）

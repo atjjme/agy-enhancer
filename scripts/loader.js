@@ -427,7 +427,7 @@ function manageSystemTray(enable) {
   }
 }
 
-function getStoredConfig() {
+function getRawStoredConfig() {
   let rawConfig = {};
   try {
     if (fs.existsSync(configFile)) {
@@ -438,6 +438,11 @@ function getStoredConfig() {
       rawConfig = JSON.parse(fs.readFileSync(fallbackConfigFile, 'utf8'));
     }
   } catch (e) {}
+  return (rawConfig && typeof rawConfig === 'object') ? rawConfig : {};
+}
+
+function getStoredConfig() {
+  const rawConfig = getRawStoredConfig();
 
   const config = {};
   for (const key of Object.keys(DEFAULT_CONFIG)) {
@@ -1139,6 +1144,14 @@ function cleanupEnhancer(ws) {
       document.getElementById('agy-convo-options-dropdown')?.remove();
       document.getElementById('agy-universal-context-menu')?.remove();
       document.getElementById('agy-enhancer-styles')?.remove();
+      document.getElementById('agy-quote-interceptor-styles')?.remove();
+      document.getElementById('agy-context-menu-styles')?.remove();
+      document.getElementById('agy-block-bottom-btn-styles')?.remove();
+      document.getElementById('agy-pinned-styles')?.remove();
+      document.getElementById('agy-pip-dock')?.remove();
+      document.getElementById('agy-pip-modal')?.remove();
+      document.getElementById('agy-pinned-nav-indicator')?.remove();
+      document.getElementById('agy-confirm-modal-overlay')?.remove();
       document.querySelectorAll('.agy-unread-dot-badge, .agy-pin-btn, .agy-user-pin-btn, .agy-ai-pin-btn, .agy-native-enhanced').forEach(el => el.remove());
       window.__AGY_ENHANCER_LOADED__ = false;
     })()`;
@@ -1158,18 +1171,22 @@ connectInterval = setInterval(connectAndAttach, 1200);
 heartbeatInterval = setInterval(checkPageReadiness, 3500);
 connectAndAttach();
 
-// 监听源码变动：修改保存时防抖同步到窗口
+// 监听源码变动：目录级 watch + 文件名严格匹配 + 单通道防抖（兼容编辑器原子保存替换）
 let watchDebounceTimer = null;
 try {
-  fs.watch(enhancerFile, (eventType) => {
-    if (isShuttingDown) return;
-    if (eventType === 'change' && currentWs) {
+  const enhancerDir = path.dirname(enhancerFile);
+  const enhancerBaseName = path.basename(enhancerFile).toLowerCase();
+  if (fs.existsSync(enhancerDir)) {
+    fs.watch(enhancerDir, (_eventType, filename) => {
+      if (isShuttingDown || !currentWs) return;
+      if (!filename || String(filename).toLowerCase() !== enhancerBaseName) return;
       if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
       watchDebounceTimer = setTimeout(() => {
-        if (!isShuttingDown) injectEnhancer(currentWs);
+        watchDebounceTimer = null;
+        if (!isShuttingDown && currentWs) injectEnhancer(currentWs);
       }, 100);
-    }
-  });
+    });
+  }
 } catch (e) {}
 
 // 监听配置文件变动：用户保存设置后，自动热重载最新配置到窗口
@@ -2944,7 +2961,11 @@ initWorktreeWatcher();
 // ==================== 核心服务启动后的自启与托盘初始化 ====================
 try {
   const hasExistingConfig = fs.existsSync(configFile) || fs.existsSync(localConfigFile) || fs.existsSync(fallbackConfigFile);
+  const rawInitialConfig = getRawStoredConfig();
   const initialConfig = getStoredConfig();
+  const desiredAutostart = typeof rawInitialConfig.ENABLE_AUTOSTART === 'boolean'
+    ? rawInitialConfig.ENABLE_AUTOSTART
+    : DEFAULT_CONFIG.ENABLE_AUTOSTART;
 
   if (!hasExistingConfig) {
     // 1. 软件原始全新默认：开机自启开启，系统托盘关闭
@@ -2952,9 +2973,9 @@ try {
     setAutostart(true);
     saveStoredConfig(initialConfig);
   } else {
-    // 2. 非首次运行：严格尊重用户的历史持久化配置
+    // 2. 非首次运行：严格尊重用户的历史持久化配置（读取原始 JSON，避免被 isAutostartEnabled() 覆盖）
     // 开机自启：若用户历史配置为开启，确保快捷方式存在；若用户历史已关闭，坚决保持关闭状态（绝不强加自启快捷方式）
-    if (initialConfig.ENABLE_AUTOSTART) {
+    if (desiredAutostart) {
       if (!isAutostartEnabled()) {
         log('[Startup Init] User enabled autostart in config. Ensuring autostart shortcut exists...');
         setAutostart(true);
