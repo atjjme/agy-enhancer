@@ -118,27 +118,35 @@
     USER_CONFIG.ENABLE_SCROLL_POSITION_PERSISTENCE = INJECTED_CONFIG.ENABLE_SCROLL_PERSISTENCE;
   }
 
-  // 轻量三语字典（跟随 UI_LANG，为空或 auto 时回退 navigator.language）
+  // 轻量三语字典（优先跟随 Antigravity 客户端自身界面语言，最后回退设置中心 UI_LANG）
   function resolveUiLang() {
-    const configured = String(INJECTED_CONFIG.UI_LANG || '').trim().toLowerCase();
-    const raw = (!configured || configured === 'auto')
-      ? String((typeof navigator !== 'undefined' ? navigator.language : '') || 'en').trim().toLowerCase()
-      : configured;
+    const htmlLang = typeof document !== 'undefined' ? (document.documentElement?.lang || '') : '';
+    const chromeLang = (typeof chrome !== 'undefined' && chrome.i18n && typeof chrome.i18n.getUILanguage === 'function')
+      ? (chrome.i18n.getUILanguage() || '')
+      : '';
+    const navLang = typeof navigator !== 'undefined' ? (navigator.language || '') : '';
+    const cfgLang = String(INJECTED_CONFIG.UI_LANG || '').trim();
+    const candidates = [htmlLang, chromeLang, navLang, cfgLang]
+      .map(s => String(s || '').trim().toLowerCase())
+      .filter(s => s && s !== 'auto');
+    const raw = candidates[0] || 'en';
     if (raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-mo' || raw.includes('hant')) return 'zh-TW';
     if (raw.startsWith('zh')) return 'zh-CN';
     return 'en';
   }
-  const UI_LANG = resolveUiLang();
   const I18N_LABELS = {
-    askQuestion: { 'zh-CN': '问问题', 'zh-TW': '問問題', en: 'Ask Question' },
+    askQuestion: { 'zh-CN': '追问', 'zh-TW': '追問', en: 'Side Question' },
     copyFolderPath: { 'zh-CN': '复制文件夹路径', 'zh-TW': '複製資料夾路徑', en: 'Copy Folder Path' },
     copiedFolderPath: { 'zh-CN': '已复制所在目录', 'zh-TW': '已複製所在目錄', en: 'Copied folder path' },
-    copiedLinkAddress: { 'zh-CN': '已复制链接地址', 'zh-TW': '已複製連結位址', en: 'Copied link address' }
+    copiedLinkAddress: { 'zh-CN': '已复制链接地址', 'zh-TW': '已複製連結位址', en: 'Copied link address' },
+    pinConversation: { 'zh-CN': '置顶', 'zh-TW': '釘選', en: 'Pin' },
+    unpinConversation: { 'zh-CN': '取消置顶', 'zh-TW': '取消釘選', en: 'Unpin' }
   };
   function agyT(key) {
     const entry = I18N_LABELS[key];
     if (!entry) return key;
-    return entry[UI_LANG] || entry.en;
+    const lang = resolveUiLang();
+    return entry[lang] || entry.en;
   }
 
   function getFallbackHomeDir() {
@@ -243,6 +251,11 @@
   let pinAiTurnFromSelection = null;
   let pinClickSwitchHandler = null;
   let pinPopstateHandler = null;
+  let cachedReduxStore = null;
+  let sidebarRowPinObserver = null;
+  let sidebarRowPinObservedRoot = null;
+  let sidebarRowPinRafId = null;
+  let onHeartbeatSidebarRowPin = null;
 
   // 精准全局用户按键打字感知：仅在用户真实按键输入的 350ms 内抑制后台轮询，光标常驻聚焦不影响功能
   let lastTypingTime = 0;
@@ -284,6 +297,18 @@
     onHeartbeatSmartUnread = null;
     onHeartbeatWorktreeManagement = null;
     onHeartbeatPinnedSummary = null;
+    onHeartbeatSidebarRowPin = null;
+    cachedReduxStore = null;
+    if (sidebarRowPinObserver) {
+      try { sidebarRowPinObserver.disconnect(); } catch (e) {}
+      sidebarRowPinObserver = null;
+    }
+    sidebarRowPinObservedRoot = null;
+    if (sidebarRowPinRafId) {
+      cancelAnimationFrame(sidebarRowPinRafId);
+      sidebarRowPinRafId = null;
+    }
+    document.querySelectorAll('.agy-row-pin-btn').forEach(btn => btn.remove());
     isAiTurnPinned = null;
     toggleAiTurnPin = null;
     pinAiTurnFromSelection = null;
@@ -2225,6 +2250,33 @@
       return null;
     }
 
+    function getReduxStore() {
+      if (cachedReduxStore && typeof cachedReduxStore.getState === 'function') {
+        return cachedReduxStore;
+      }
+      const root = document.getElementById('root');
+      if (!root) return null;
+      const rootKey = Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+      if (!rootKey) return null;
+      let start = root[rootKey];
+      if (start && start.current) start = start.current;
+      const queue = [start];
+      let visited = 0;
+      while (queue.length > 0 && visited < 5000) {
+        const fiber = queue.shift();
+        if (!fiber) continue;
+        visited++;
+        const v = fiber.memoizedProps?.value;
+        if (v && v.store && typeof v.store.getState === 'function') {
+          cachedReduxStore = v.store;
+          return cachedReduxStore;
+        }
+        if (fiber.child) queue.push(fiber.child);
+        if (fiber.sibling) queue.push(fiber.sibling);
+      }
+      return null;
+    }
+
     function getTSP() {
       const candidates = [
         ...Array.from(document.querySelectorAll('[data-testid="section-header"]')),
@@ -2240,6 +2292,22 @@
           }
           fiber = fiber.return;
         }
+      }
+
+      // Antigravity 2.43.1+ 将对话摘要迁移至 Redux Store (store.getState().trajectorySummaries)
+      const store = getReduxStore();
+      const ts = store?.getState?.()?.trajectorySummaries;
+      if (ts && ts.summaries) {
+        return {
+          getState: () => {
+            const latest = store.getState()?.trajectorySummaries;
+            return {
+              summaries: latest?.summaries || ts.summaries,
+              indexes: latest?.indexes || ts.indexes
+            };
+          },
+          _fromRedux: true
+        };
       }
 
       const summaries = findSummariesFromFiberTree();
@@ -2695,11 +2763,11 @@
             }
           }
 
-          const timeSec = Number(s.lastModifiedTime?.seconds || s.createdTime?.seconds || 0);
+          const timeSec = Number(s.lastModifiedTime?.seconds ?? s.createdTime?.seconds ?? 0) || 0;
 
           return {
             id: key, // 使用 key 作为真实对话 ID（不能用 s.trajectoryId，否则报数据不存在且跳转首页）
-            title: s.summary || s.title || 'Untitled conversation',
+            title: s.annotations?.title || s.summary || s.title || 'Untitled conversation',
             projectId: pId,
             time: timeSec,
             timeText: formatRelativeTime(timeSec),
@@ -10871,6 +10939,141 @@
       syncAllPinButtons();
     }
 
+    // ==================== 12.5. 侧栏对话行悬停 Pin / Unpin 快捷按钮 ====================
+    function initSidebarRowPinButtons() {
+      const PIN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M640-480l80 80v80H520v240l-40 40-40-40v-240H240v-80l80-80v-280h-40v-80h400v80h-40v280Zm-286 80h252l-46-46v-314H400v314l-46 46Zm126 0Z"/></svg>';
+      const UNPIN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M680-840v80h-40v266l-80-80v-186H400v26l-80-80v-26h-40v-80h400ZM480-40l-40-40v-240H240v-80l80-80v-46L56-844l56-56 736 736-56 56-272-272v200l-40 40ZM354-400h92l-46-46-46 46Z"/></svg>';
+
+      function triggerFallbackMenuPin(row) {
+        const kebab = row.querySelector('button[data-testid="conversation-kebab"], button[aria-label="More options"]');
+        if (!kebab) return;
+        kebab.click();
+        let tries = 0;
+        const clickPinItem = () => {
+          const item = document.querySelector('[data-testid="conversation-pin-menu-item"]');
+          if (item) {
+            item.click();
+            return;
+          }
+          if (++tries < 8) {
+            addTimeout(clickPinItem, 40);
+          }
+        };
+        addTimeout(clickPinItem, 30);
+      }
+
+      async function toggleSidebarConvoPin(row, btn) {
+        if (btn.dataset.busy === '1') return;
+        const cascadeId = row.getAttribute('data-cascade-id');
+        if (!cascadeId) return;
+        const nextPinned = row.getAttribute('data-pinned') !== 'true';
+        btn.dataset.busy = '1';
+        btn.style.opacity = '0.5';
+        try {
+          const as = getAgentService();
+          if (as && typeof as.updateConversationAnnotations === 'function') {
+            await as.updateConversationAnnotations(cascadeId, { pinned: nextPinned }, true);
+          } else {
+            triggerFallbackMenuPin(row);
+          }
+        } catch (err) {
+          console.warn('[agy-enhancer] Direct pin toggle failed, falling back to native menu:', err);
+          triggerFallbackMenuPin(row);
+        } finally {
+          btn.dataset.busy = '';
+          btn.style.opacity = '';
+        }
+      }
+
+      function updatePinButtonVisual(btn, isPinned) {
+        const desiredState = isPinned ? 'true' : 'false';
+        const label = agyT(isPinned ? 'unpinConversation' : 'pinConversation');
+        if (btn.getAttribute('data-pinned-state') !== desiredState) {
+          btn.setAttribute('data-pinned-state', desiredState);
+          btn.innerHTML = isPinned ? UNPIN_SVG : PIN_SVG;
+        }
+        if (btn.getAttribute('aria-label') !== label) {
+          btn.setAttribute('aria-label', label);
+          btn.setAttribute('title', label);
+        }
+      }
+
+      function syncSidebarRowPinButtons() {
+        const rows = document.querySelectorAll('[data-testid="conversation-row-sidebar"]');
+        rows.forEach(row => {
+          // 若客户端原生已显示 Pin 按钮，则移除注入按钮避免重复
+          if (row.querySelector('[data-testid="conversation-pin-button"]')) {
+            row.querySelectorAll('.agy-row-pin-btn').forEach(el => el.remove());
+            return;
+          }
+          const actions = row.querySelector('.agy-row-actions');
+          if (!actions) return;
+          const cascadeId = row.getAttribute('data-cascade-id');
+          if (!cascadeId) return;
+          const isPinned = row.getAttribute('data-pinned') === 'true';
+
+          let btn = actions.querySelector('.agy-row-pin-btn');
+          if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'agy-button agy-button-icon inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-6 w-6 shrink-0 flex items-center justify-center rounded-md agy-row-pin-btn';
+            btn.setAttribute('data-agy-pin-btn', 'true');
+            const stopOnly = (e) => {
+              e.stopPropagation();
+            };
+            btn.addEventListener('pointerdown', stopOnly);
+            btn.addEventListener('mousedown', stopOnly);
+            btn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              toggleSidebarConvoPin(row, btn);
+            });
+            const kebab = actions.querySelector('[data-testid="conversation-kebab"]');
+            if (kebab) {
+              actions.insertBefore(btn, kebab);
+            } else {
+              actions.appendChild(btn);
+            }
+          }
+          updatePinButtonVisual(btn, isPinned);
+        });
+      }
+
+      function scheduleSyncSidebarRowPinButtons() {
+        if (sidebarRowPinRafId) return;
+        sidebarRowPinRafId = requestAnimationFrame(() => {
+          sidebarRowPinRafId = null;
+          syncSidebarRowPinButtons();
+        });
+      }
+
+      function attachSidebarRowPinObserver() {
+        const root = document.querySelector('[data-testid="conversation-list-sidebar"]');
+        if (!root) return;
+        if (sidebarRowPinObservedRoot === root && sidebarRowPinObserver) return;
+        if (sidebarRowPinObserver) {
+          try { sidebarRowPinObserver.disconnect(); } catch (e) {}
+          sidebarRowPinObserver = null;
+        }
+        sidebarRowPinObservedRoot = root;
+        sidebarRowPinObserver = new MutationObserver(scheduleSyncSidebarRowPinButtons);
+        sidebarRowPinObserver.observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-pinned']
+        });
+      }
+
+      onHeartbeatSidebarRowPin = function () {
+        attachSidebarRowPinObserver();
+        syncSidebarRowPinButtons();
+      };
+
+      attachSidebarRowPinObserver();
+      syncSidebarRowPinButtons();
+    }
+
     if (USER_CONFIG.ENABLE_PROJECT_ARCHIVER !== false) initProjectArchiver();
     if (USER_CONFIG.ENABLE_CONTEXT_MENU !== false) initContextMenuSupport();
     if (USER_CONFIG.ENABLE_SCROLL_POSITION_PERSISTENCE !== false) initConversationScrollPersistence();
@@ -10879,6 +11082,7 @@
     if (USER_CONFIG.ENABLE_BLOCK_CHAT_BOTTOM_BUTTON !== false) initBlockChatBottomButton();
     if (USER_CONFIG.ENABLE_WORKTREE_MANAGEMENT !== false) initWorktreeManagement();
     if (USER_CONFIG.ENABLE_PINNED_SUMMARY !== false) initPinnedSummarySystem();
+    initSidebarRowPinButtons();
 
     // ==================== 13. 全局统一后台心跳调度器 (Unified Heartbeat Dispatcher) ====================
     let heartbeatTickCount = 0;
@@ -10922,6 +11126,11 @@
       // 模块 5：AI 总结钉选与画中画悬浮窗巡检（每 1000ms）
       if (USER_CONFIG.ENABLE_PINNED_SUMMARY && onHeartbeatPinnedSummary) {
         onHeartbeatPinnedSummary();
+      }
+
+      // 模块 5.5：侧栏对话行悬停 Pin / Unpin 按钮保活（每 1000ms）
+      if (onHeartbeatSidebarRowPin) {
+        onHeartbeatSidebarRowPin();
       }
 
       // 模块 6：守护服务存活性巡检（若后台服务离线/被杀/退出，前端自动自我清理并拔除所有增强元素）
