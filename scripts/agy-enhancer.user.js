@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Enhancer (agy-enhancer)
 // @namespace    https://antigravity.google/
-// @version      1.6.0
+// @version      1.6.1
 // @description  Optimize scrolling experience for Antigravity: turn-based navigation, scroll memory, and unread tracking.
 // @match        https://127.0.0.1:*/*
 // @match        http://127.0.0.1:*/*
