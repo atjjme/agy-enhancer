@@ -1579,7 +1579,7 @@
         if (lastInteractedPane && lastInteractedPane.isConnected && activePanes.includes(lastInteractedPane)) {
           return lastInteractedPane;
         }
-        const validWithChat = activePanes.find(p => p.querySelector?.('.scrollbar-hide.md-table-bleed, .overflow-y-auto.md-table-bleed, .relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3'));
+        const validWithChat = activePanes.find(p => p.querySelector?.('.scrollbar-hide.md-table-bleed, .overflow-y-auto.md-table-bleed, [data-testid="autoscroll-viewport"], [data-testid="conversation-view"], .relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3'));
         if (validWithChat) return validWithChat;
         return activePanes[0];
       }
@@ -1613,6 +1613,9 @@
           const inner = pane.classList?.contains('group/pane') ? pane : (pane.querySelector?.('.group\\/pane') || pane);
           if (inner && inner !== lastInteractedPane) {
             lastInteractedPane = inner;
+            if (typeof updatePageNavPosition === 'function') {
+              updatePageNavPosition();
+            }
           }
         }
       };
@@ -1638,45 +1641,130 @@
     setupPaneInteractionTracker();
 
     /**
-     * 获取聊天主滚动容器（优先在激活的分屏窗格中查找）
+     * 判定元素是否属于非主聊天区（侧边栏、弹层菜单、辅助栏、增强器面板等）
+     */
+    function isNonChatScrollElement(el) {
+      if (!el || el.nodeType !== 1 || !el.isConnected) return true;
+
+      // 左侧会话/项目侧边栏（无论是位于其内部还是包裹其外部）
+      if (el.closest?.('[data-testid="conversation-list-sidebar"], aside, nav, [role="navigation"]')) {
+        return true;
+      }
+      if (el.querySelector?.('[data-testid="conversation-list-sidebar"], [data-testid="conversation-row-sidebar"], button[data-project-card="true"]')) {
+        return true;
+      }
+
+      // 增强器自身面板与弹层菜单/对话框
+      if (el.closest?.('#agy-archive-panel, #agy-pinned-drawer, #agy-pip-modal, #agy-universal-context-menu, [role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')) {
+        return true;
+      }
+
+      // 右侧辅助栏 / Artifact Viewer / 代码编辑器（优先放行主对话视口内元素，避免 [data-aux-pane-open="true"] 误伤主对话区）
+      if (!el.closest?.('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]')) {
+        if (el.closest?.('[data-testid="artifact-view"], [data-aux-pane-open="true"], #artifacts-sidebar, #artifact-container, .artifact-view, [data-panel-id*="artifact" i], [data-panel-id*="right" i], [aria-label="Artifact Viewer"], [role="region"][aria-label*="Artifact" i], .monaco-editor')) {
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    function isValidChatScrollCandidate(el) {
+      return !!(el && el.isConnected && el.clientHeight > 200 && !isNonChatScrollElement(el));
+    }
+
+    function isScrollableOverflowY(el) {
+      if (!el || el.nodeType !== 1) return false;
+      try {
+        const s = window.getComputedStyle(el);
+        return s.overflowY === 'auto' || s.overflowY === 'scroll' || s.overflowY === 'overlay';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    /**
+     * 获取聊天主滚动容器（优先在激活的分屏窗格中查找，严格排除侧边栏与辅助栏）
      */
     function getChatScrollContainer(targetPane = null) {
       const root = targetPane || getActivePane() || document;
 
-      // 1. 优先在指定/激活分屏范围内查找官方特征类
-      const candidate = root.querySelector?.('.scrollbar-hide.md-table-bleed') ||
-                        root.querySelector?.('.overflow-y-auto.md-table-bleed');
-      if (candidate && candidate.clientHeight > 200) {
-        return candidate;
+      // 1. 优先在指定/激活分屏范围内查找官方特征类与新版 autoscroll-viewport
+      const directSelectors = [
+        '.scrollbar-hide.md-table-bleed',
+        '.overflow-y-auto.md-table-bleed'
+      ];
+      for (const sel of directSelectors) {
+        const list = root.querySelectorAll ? root.querySelectorAll(sel) : [];
+        for (const el of list) {
+          if (isValidChatScrollCandidate(el)) return el;
+        }
       }
 
-      // 2. 根据回合列表向上追溯可滚动容器
-      const turnContainer = root.querySelector?.('.relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3');
-      if (turnContainer) {
+      const viewports = root.querySelectorAll ? root.querySelectorAll('[data-testid="autoscroll-viewport"]') : [];
+      for (const vp of viewports) {
+        if (!isValidChatScrollCandidate(vp)) continue;
+        if (isScrollableOverflowY(vp)) return vp;
+        const innerCandidates = vp.querySelectorAll ? vp.querySelectorAll('.overflow-y-auto, .scrollbar-hide') : [];
+        for (const inner of innerCandidates) {
+          if (isValidChatScrollCandidate(inner)) return inner;
+        }
+        return vp;
+      }
+
+      // 2. 根据回合列表向上追溯可滚动容器（跳过侧边栏/辅助栏等非聊天区域）
+      const turnContainers = root.querySelectorAll ? root.querySelectorAll('.relative.flex.flex-col.gap-y-3, .flex.flex-col.gap-y-3') : [];
+      const boundary = (root !== document && root.parentElement) ? root.parentElement : document.body;
+      for (const turnContainer of turnContainers) {
+        if (isNonChatScrollElement(turnContainer)) continue;
         let p = turnContainer.parentElement;
-        const boundary = (root !== document && root.parentElement) ? root.parentElement : document.body;
         while (p && p !== boundary && p !== document.body) {
-          const s = window.getComputedStyle(p);
-          if ((s.overflowY === 'auto' || s.overflowY === 'scroll') && p.clientHeight > 200) {
+          if (isScrollableOverflowY(p) && isValidChatScrollCandidate(p)) {
             return p;
           }
           p = p.parentElement;
         }
       }
 
-      // 3. 在当前分屏/根节点内部寻找任意高度 > 200 的可滚动区域
-      if (root && root.querySelector) {
-        const anyScrollable = root.querySelector('.overflow-y-auto');
-        if (anyScrollable && anyScrollable.clientHeight > 200) {
-          return anyScrollable;
+      // 3. 仅在明确的主对话视图或分屏窗格内部查找合法的 .overflow-y-auto，绝不对 document 做无范围查询
+      const convoViews = root.querySelectorAll ? root.querySelectorAll('[data-testid="conversation-view"]') : [];
+      for (const cv of convoViews) {
+        const cvScrollables = cv.querySelectorAll ? cv.querySelectorAll('.overflow-y-auto') : [];
+        for (const el of cvScrollables) {
+          if (isValidChatScrollCandidate(el)) return el;
         }
       }
 
-      // 4. 全局降级兜底
-      const fallback = document.querySelector('.scrollbar-hide.md-table-bleed') ||
-                       document.querySelector('.overflow-y-auto.md-table-bleed') ||
-                       document.querySelector('.overflow-y-auto');
-      if (fallback && fallback.clientHeight > 200) return fallback;
+      if (root !== document && root.querySelectorAll) {
+        const scopedScrollables = Array.from(root.querySelectorAll('.overflow-y-auto'))
+          .filter(el => isValidChatScrollCandidate(el) && el.clientWidth >= 180);
+        if (scopedScrollables.length > 0) {
+          scopedScrollables.sort((a, b) => b.clientWidth - a.clientWidth);
+          return scopedScrollables[0];
+        }
+      }
+
+      // 4. 全局兜底：仅匹配明确的聊天容器选择器并严格校验，找不到返回 null
+      for (const sel of directSelectors) {
+        const list = document.querySelectorAll(sel);
+        for (const el of list) {
+          if (isValidChatScrollCandidate(el)) return el;
+        }
+      }
+      const globalViewports = document.querySelectorAll('[data-testid="autoscroll-viewport"]');
+      for (const vp of globalViewports) {
+        if (!isValidChatScrollCandidate(vp)) continue;
+        if (isScrollableOverflowY(vp)) return vp;
+        const innerCandidates = vp.querySelectorAll ? vp.querySelectorAll('.overflow-y-auto, .scrollbar-hide') : [];
+        for (const inner of innerCandidates) {
+          if (isValidChatScrollCandidate(inner)) return inner;
+        }
+        return vp;
+      }
+      const globalConvoScrollables = document.querySelectorAll('[data-testid="conversation-view"] .overflow-y-auto');
+      for (const el of globalConvoScrollables) {
+        if (isValidChatScrollCandidate(el)) return el;
+      }
 
       return null;
     }
@@ -2047,29 +2135,52 @@
       group.removeAttribute('style');
       document.body.appendChild(group);
 
+      function getMainContentAnchor(activePane) {
+        if (activePane && activePane.isConnected && !isNonChatScrollElement(activePane)) {
+          return activePane;
+        }
+        const candidates = document.querySelectorAll('[data-testid="conversation-view"], main, [role="main"]');
+        for (const el of candidates) {
+          if (el && el.isConnected && !isNonChatScrollElement(el)) {
+            return el;
+          }
+        }
+        return null;
+      }
+
       updatePageNavPosition = () => {
         const navGroup = document.getElementById('agy-page-nav-group');
         if (!navGroup) return;
-        const container = getChatScrollContainer(getActivePane());
-        if (container && container.isConnected) {
-          const rect = container.getBoundingClientRect();
-          if (rect.width > 100 && rect.height > 100) {
+        const activePane = getActivePane();
+        const container = getChatScrollContainer(activePane);
+        const targetEl = container || getMainContentAnchor(activePane);
+        if (targetEl && targetEl.isConnected) {
+          const rect = targetEl.getBoundingClientRect();
+          const isExplicitChat = !!targetEl.closest?.('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"], .md-table-bleed, .group\\/pane[data-pane-id], [data-pane-id]');
+          const isLikelyLeftSidebar = !isExplicitChat && rect.left < 60 && rect.right < window.innerWidth * 0.45;
+          const isVisible = rect.width >= 200 && rect.height >= 160 && rect.right >= 120 && rect.bottom > 0 && rect.top < window.innerHeight;
+          if (isVisible && !isLikelyLeftSidebar) {
             const rightOffset = Math.max(12, Math.round(window.innerWidth - rect.right + 16));
             navGroup.style.setProperty('right', `${rightOffset}px`, 'important');
           } else {
             navGroup.style.setProperty('right', `${USER_CONFIG.NAV_RIGHT}px`, 'important');
           }
-          if (typeof ResizeObserver === 'function' && navObservedContainer !== container) {
+          if (typeof ResizeObserver === 'function' && navObservedContainer !== targetEl) {
             if (navResizeObserver) {
               try { navResizeObserver.disconnect(); } catch (e) {}
             }
-            navObservedContainer = container;
+            navObservedContainer = targetEl;
             navResizeObserver = new ResizeObserver(() => {
               if (updatePageNavPosition) updatePageNavPosition();
             });
-            try { navResizeObserver.observe(container); } catch (e) {}
+            try { navResizeObserver.observe(targetEl); } catch (e) {}
           }
         } else {
+          if (navResizeObserver) {
+            try { navResizeObserver.disconnect(); } catch (e) {}
+            navResizeObserver = null;
+          }
+          navObservedContainer = null;
           navGroup.style.setProperty('right', `${USER_CONFIG.NAV_RIGHT}px`, 'important');
         }
       };
